@@ -452,6 +452,10 @@ function stripUndefinedDeep<T>(val: T): T {
     return val.map((item) => stripUndefinedDeep(item)) as unknown as T;
   }
   if (val && typeof val === 'object') {
+    const proto = Object.getPrototypeOf(val);
+    if (proto !== Object.prototype && proto !== null) {
+      return val;
+    }
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(val)) {
       if (v !== undefined) {
@@ -493,61 +497,83 @@ export async function pushUserSyncBundle(
   const srsEntries = Object.entries(state.srsCards).slice(0, 400);
   const safeSrs = Object.fromEntries(srsEntries);
 
+  const safeAdaptiveDifficulty = Object.fromEntries(
+    Object.entries(state.adaptiveDifficultyBySubject ?? {}).slice(0, 12)
+  );
+
+  const normalizedShop = normalizeShopState(state.shop);
+  const safeShop: GalaxyShopState = {
+    ...normalizedShop,
+    virtualPoints: Math.max(0, Math.min(10000000, normalizedShop.virtualPoints)),
+    unlockedItemIds: normalizedShop.unlockedItemIds.slice(0, 120),
+    equippedDecorIds: normalizedShop.equippedDecorIds.slice(0, 20),
+  };
+
   try {
     await Promise.all([
       setDoc(
         doc(db, 'users', safeUid, 'sync', 'learning'),
-        stripUndefinedDeep({
-          uid: safeUid,
-          masteredFlashcardIds: state.masteredFlashcardIds.slice(0, 500),
-          reviewFlashcardIds: state.reviewFlashcardIds.slice(0, 500),
-          recentChapterIds: state.recentChapterIds.slice(0, 20),
-          adaptiveDifficultyBySubject: state.adaptiveDifficultyBySubject ?? {},
-          wrongQuestions: state.wrongQuestions.slice(0, 60),
-          srsCards: safeSrs,
-          flashcardHistory: state.flashcardHistory.slice(0, 50),
+        {
+          ...stripUndefinedDeep({
+            uid: safeUid,
+            masteredFlashcardIds: state.masteredFlashcardIds.slice(0, 500),
+            reviewFlashcardIds: state.reviewFlashcardIds.slice(0, 500),
+            recentChapterIds: state.recentChapterIds.slice(0, 20),
+            adaptiveDifficultyBySubject: safeAdaptiveDifficulty,
+            wrongQuestions: state.wrongQuestions.slice(0, 60),
+            srsCards: safeSrs,
+            flashcardHistory: state.flashcardHistory.slice(0, 50),
+          }),
           updatedAt: serverTimestamp(),
-        })
+        }
       ),
       setDoc(
         doc(db, 'users', safeUid, 'sync', 'courses'),
-        stripUndefinedDeep({
-          uid: safeUid,
-          flashcardGroups: state.flashcardGroups.slice(0, 80),
-          customFlashcards: state.customFlashcards.slice(0, 300),
-          importedCourses: safeCourses,
+        {
+          ...stripUndefinedDeep({
+            uid: safeUid,
+            flashcardGroups: state.flashcardGroups.slice(0, 80),
+            customFlashcards: state.customFlashcards.slice(0, 300),
+            importedCourses: safeCourses,
+          }),
           updatedAt: serverTimestamp(),
-        })
+        }
       ),
       setDoc(
         doc(db, 'users', safeUid, 'sync', 'planner'),
-        stripUndefinedDeep({
-          uid: safeUid,
-          plannerTasks: state.plannerTasks.slice(0, 100),
-          challenges: state.challenges.slice(0, 50),
+        {
+          ...stripUndefinedDeep({
+            uid: safeUid,
+            plannerTasks: state.plannerTasks.slice(0, 100),
+            challenges: state.challenges.slice(0, 50),
+          }),
           updatedAt: serverTimestamp(),
-        })
+        }
       ),
       setDoc(
         doc(db, 'users', safeUid, 'sync', 'cosmetics'),
-        stripUndefinedDeep({
-          uid: safeUid,
-          shop: normalizeShopState(state.shop),
-          customization: safeCustom,
+        {
+          ...stripUndefinedDeep({
+            uid: safeUid,
+            shop: safeShop,
+            customization: safeCustom,
+          }),
           updatedAt: serverTimestamp(),
-        })
+        }
       ),
       setDoc(
         doc(db, 'users', safeUid, 'sync', 'preferences'),
-        stripUndefinedDeep({
-          uid: safeUid,
-          theme: state.theme,
-          hasSeenWelcomeTutorial: Boolean(state.hasSeenWelcomeTutorial),
-          notificationPrefs: normalizeNotificationPrefs(state.notificationPrefs),
-          readNotificationIds: state.readNotificationIds.slice(0, 200),
-          offlinePacks: state.offlinePacks.slice(0, 30),
+        {
+          ...stripUndefinedDeep({
+            uid: safeUid,
+            theme: state.theme,
+            hasSeenWelcomeTutorial: Boolean(state.hasSeenWelcomeTutorial),
+            notificationPrefs: normalizeNotificationPrefs(state.notificationPrefs),
+            readNotificationIds: state.readNotificationIds.slice(0, 200),
+            offlinePacks: state.offlinePacks.slice(0, 30),
+          }),
           updatedAt: serverTimestamp(),
-        })
+        }
       ),
     ]);
   } catch (err) {

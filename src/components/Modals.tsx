@@ -57,6 +57,12 @@ function mapAuthError(err: unknown): string {
       return 'Adresse e-mail invalide.';
     case 'auth/popup-closed-by-user':
       return 'Fenêtre de connexion Google fermée avant la fin.';
+    case 'auth/popup-blocked':
+      return 'La fenêtre de connexion Google a été bloquée par le navigateur. Autorise les pop-ups pour ce site puis réessaie.';
+    case 'auth/unauthorized-domain': {
+      const host = typeof window !== 'undefined' ? window.location.hostname : '';
+      return `Ce domaine${host ? ` (${host})` : ''} n’est pas autorisé dans Firebase Authentication. Ajoute-le dans Firebase Console → Authentication → Settings → Authorized domains.`;
+    }
     case 'auth/operation-not-allowed':
       return 'La connexion par e-mail/mot de passe doit être activée dans la console Firebase (Authentication → Sign-in method). Tu peux utiliser Google en un clic dès maintenant.';
     case 'auth/requires-recent-login':
