@@ -1,0 +1,284 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Private explorer profile, XP, streak, grade level, and minor RGPD consent status.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "grade": {
+          "type": "string",
+          "enum": ["6e", "5e", "4e", "3e", "2de", "1re", "terminale"]
+        },
+        "friendCode": { "type": "string", "minLength": 4, "maxLength": 24 },
+        "xp": { "type": "number" },
+        "streakDays": { "type": "number" },
+        "enabledSubjects": { "type": "array" },
+        "isMinorProtected": { "type": "boolean" },
+        "parentalConsentConfirmed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "grade", "friendCode", "xp", "streakDays", "enabledSubjects", "isMinorProtected", "parentalConsentConfirmed", "createdAt", "updatedAt"]
+    },
+    "FriendCodeCard": {
+      "title": "FriendCodeCard",
+      "description": "Non-PII lookup card keyed by private friendCode to add friends without exposing user emails or allowing user scraping.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "friendCode": { "type": "string", "minLength": 4, "maxLength": 24 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "grade": { "type": "string", "enum": ["6e", "5e", "4e", "3e", "2de", "1re", "terminale"] },
+        "xp": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "friendCode", "displayName", "grade", "xp", "updatedAt"]
+    },
+    "MissionRecord": {
+      "title": "MissionRecord",
+      "description": "Completed quiz mission history stored under user subcollection.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "subjectId": { "type": "string", "maxLength": 40 },
+        "subjectLabel": { "type": "string", "maxLength": 80 },
+        "chapterId": { "type": "string", "maxLength": 160 },
+        "chapterTitle": { "type": "string", "maxLength": 160 },
+        "scorePercent": { "type": "number" },
+        "correctCount": { "type": "number" },
+        "totalCount": { "type": "number" },
+        "completedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "subjectId", "chapterId", "chapterTitle", "scorePercent", "correctCount", "totalCount", "completedAt"]
+    },
+    "MultiplayerRoom": {
+      "title": "MultiplayerRoom",
+      "description": "Private multiplayer duel, challenge, boss raid, or tournament room.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 4, "maxLength": 24 },
+        "hostUid": { "type": "string", "maxLength": 128 },
+        "hostName": { "type": "string", "maxLength": 60 },
+        "mode": { "type": "string", "enum": ["eclair", "boss", "piege", "pote", "duel", "coop", "tournoi"] },
+        "grade": { "type": "string", "enum": ["6e", "5e", "4e", "3e", "2de", "1re", "terminale"] },
+        "subjectId": { "type": "string", "maxLength": 40 },
+        "chapterTitle": { "type": "string", "maxLength": 160 },
+        "targetScore": { "type": "number" },
+        "status": { "type": "string", "enum": ["open", "active", "finished"] },
+        "participantUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "hostUid", "hostName", "mode", "grade", "subjectId", "chapterTitle", "targetScore", "status", "participantUids", "createdAt", "updatedAt"]
+    },
+    "RoomPlayerScore": {
+      "title": "RoomPlayerScore",
+      "description": "Real-time participant score inside a multiplayer room.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 60 },
+        "scorePercent": { "type": "number" },
+        "correctCount": { "type": "number" },
+        "totalCount": { "type": "number" },
+        "paused": { "type": "boolean" },
+        "finished": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "scorePercent", "correctCount", "totalCount", "paused", "finished", "updatedAt"]
+    },
+    "PrivateStudyGroup": {
+      "title": "PrivateStudyGroup",
+      "description": "Private study group shared between classmates via invite code.",
+      "type": "object",
+      "properties": {
+        "inviteCode": { "type": "string", "minLength": 4, "maxLength": 24 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "memberUids": { "type": "array" },
+        "memberNames": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["inviteCode", "name", "ownerUid", "memberUids", "memberNames", "createdAt", "updatedAt"]
+    },
+    "FriendRequest": {
+      "title": "FriendRequest",
+      "description": "Private friend invitation or block state between two users.",
+      "type": "object",
+      "properties": {
+        "fromUid": { "type": "string", "maxLength": 128 },
+        "fromName": { "type": "string", "maxLength": 60 },
+        "toUid": { "type": "string", "maxLength": 128 },
+        "toName": { "type": "string", "maxLength": 60 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "blocked"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fromUid", "fromName", "toUid", "toName", "status", "createdAt", "updatedAt"]
+    },
+    "FeedbackReport": {
+      "title": "FeedbackReport",
+      "description": "User bug report, question error flag, feature request, or review.",
+      "type": "object",
+      "properties": {
+        "authorUid": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 60 },
+        "type": { "type": "string", "enum": ["bug", "question", "feature", "review"] },
+        "rating": { "type": "number" },
+        "questionId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "message": { "type": "string", "minLength": 3, "maxLength": 1200 },
+        "status": { "type": "string", "enum": ["enregistre", "en_cours", "resolu"] },
+        "adminNote": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorUid", "authorName", "type", "title", "message", "status", "createdAt", "updatedAt"]
+    },
+    "CustomQuestionPatch": {
+      "title": "CustomQuestionPatch",
+      "description": "Admin-managed question additions and corrections.",
+      "type": "object",
+      "properties": {
+        "grade": { "type": "string", "enum": ["6e", "5e", "4e", "3e", "2de", "1re", "terminale"] },
+        "subject": { "type": "string", "maxLength": 80 },
+        "chapter": { "type": "string", "maxLength": 160 },
+        "difficulty": { "type": "string", "enum": ["facile", "moyen", "difficile"] },
+        "prompt": { "type": "string", "maxLength": 600 },
+        "choices": { "type": "array" },
+        "answer": { "type": "number" },
+        "explanation": { "type": "string", "maxLength": 1000 },
+        "published": { "type": "boolean" },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["grade", "subject", "chapter", "difficulty", "prompt", "choices", "answer", "explanation", "published", "updatedBy", "updatedAt"]
+    },
+    "FriendProfile": {
+      "title": "FriendProfile",
+      "description": "Privacy-filtered cosmetic profile viewable only by the owner or accepted friends.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "grade": { "type": "string", "enum": ["6e", "5e", "4e", "3e", "2de", "1re", "terminale"] },
+        "avatarMode": { "type": "string", "enum": ["preset", "photo"] },
+        "avatarPresetId": { "type": "string", "maxLength": 60 },
+        "avatarPhotoDataUrl": { "type": "string", "maxLength": 24000 },
+        "avatarFrameId": { "type": "string", "maxLength": 60 },
+        "bannerMode": { "type": "string", "enum": ["preset", "photo"] },
+        "bannerPresetId": { "type": "string", "maxLength": 60 },
+        "bannerPhotoDataUrl": { "type": "string", "maxLength": 48000 },
+        "profileBorderId": { "type": "string", "maxLength": 60 },
+        "profileBgId": { "type": "string", "maxLength": 60 },
+        "bio": { "type": "string", "maxLength": 240 },
+        "favoriteEmoji": { "type": "string", "maxLength": 16 },
+        "customTitle": { "type": "string", "maxLength": 60 },
+        "favoriteSubjects": { "type": "array" },
+        "equippedBadgeIds": { "type": "array" },
+        "unlockedPlanets": { "type": "array" },
+        "xp": { "type": "number" },
+        "quizzesCount": { "type": "number" },
+        "masteredFlashcardsCount": { "type": "number" },
+        "visualEffectsEnabled": { "type": "boolean" },
+        "privacy": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid", "displayName", "avatarMode", "avatarPresetId", "avatarFrameId",
+        "bannerMode", "bannerPresetId", "profileBorderId", "profileBgId",
+        "bio", "favoriteEmoji", "customTitle", "favoriteSubjects",
+        "equippedBadgeIds", "unlockedPlanets", "xp", "quizzesCount",
+        "masteredFlashcardsCount", "visualEffectsEnabled", "privacy", "updatedAt"
+      ]
+    },
+    "UserSyncDoc": {
+      "title": "UserSyncDoc",
+      "description": "Owner-only multi-device synchronization document using native Maps and Lists for learning progress, courses, flashcards, planner, shop cosmetics, and preferences.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "updatedAt"]
+    },
+    "SharedFlashcardGroup": {
+      "title": "SharedFlashcardGroup",
+      "description": "Flashcard group shared strictly between accepted friends as an independent copy.",
+      "type": "object",
+      "properties": {
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "recipientName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "groupName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "colorId": { "type": "string", "maxLength": 30 },
+        "iconId": { "type": "string", "maxLength": 30 },
+        "subjectId": { "type": "string", "maxLength": 40 },
+        "cards": { "type": "array" },
+        "status": { "type": "string", "enum": ["pending", "accepted", "refused"] },
+        "copiedGroupId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "senderUid", "senderName", "recipientUid", "recipientName",
+        "groupName", "colorId", "iconId", "subjectId", "cards",
+        "status", "createdAt", "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Private user account state and preferences, accessible only by owner or admin."
+    },
+    "/users/{userId}/missions/{missionId}": {
+      "schema": { "$ref": "#/entities/MissionRecord" },
+      "description": "User quiz mission history."
+    },
+    "/users/{userId}/sync/{syncDocId}": {
+      "schema": { "$ref": "#/entities/UserSyncDoc" },
+      "description": "Private multi-device sync bundle for user learning, courses, planner, shop cosmetics, and notification preferences."
+    },
+    "/sharedFlashcardGroups/{shareId}": {
+      "schema": { "$ref": "#/entities/SharedFlashcardGroup" },
+      "description": "Flashcard group shares between accepted friends."
+    },
+    "/friendCodes/{friendCode}": {
+      "schema": { "$ref": "#/entities/FriendCodeCard" },
+      "description": "Lookup card keyed by private friend code."
+    },
+    "/rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/MultiplayerRoom" },
+      "description": "Multiplayer room or private duel."
+    },
+    "/rooms/{roomId}/scores/{playerUid}": {
+      "schema": { "$ref": "#/entities/RoomPlayerScore" },
+      "description": "Live participant score inside a multiplayer room."
+    },
+    "/groups/{groupId}": {
+      "schema": { "$ref": "#/entities/PrivateStudyGroup" },
+      "description": "Private classroom/friend revision group."
+    },
+    "/friendRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/FriendRequest" },
+      "description": "Friend invitations and block states."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/FeedbackReport" },
+      "description": "Bug, question correction, feature, and review reports."
+    },
+    "/customQuestions/{questionId}": {
+      "schema": { "$ref": "#/entities/CustomQuestionPatch" },
+      "description": "Admin-managed question additions and corrections."
+    },
+    "/friendProfiles/{userId}": {
+      "schema": { "$ref": "#/entities/FriendProfile" },
+      "description": "Privacy-filtered profile cosmetics shared strictly with accepted friends."
+    }
+  }
+}
