@@ -1,52 +1,116 @@
-import { FlashcardSrsRecord } from '../types';
+import { FlashcardSrsRating, FlashcardSrsRecord } from '../types';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+export interface SrsRatingMeta {
+  rating: FlashcardSrsRating;
+  label: string;
+  shortHint: string;
+}
+
+export const SRS_RATING_OPTIONS: SrsRatingMeta[] = [
+  { rating: 'again', label: 'À revoir', shortHint: 'Tout de suite' },
+  { rating: 'hard', label: 'Difficile', shortHint: 'Bientôt (1 j)' },
+  { rating: 'good', label: 'Bien compris', shortHint: 'Espacé' },
+  { rating: 'easy', label: 'Maîtrisé', shortHint: 'Long terme' },
+];
+
+export function isReviewOutcome(
+  outcome?: FlashcardSrsRecord['lastOutcome']
+): boolean {
+  return outcome === 'again' || outcome === 'hard' || outcome === 'review';
+}
+
+export function isMasteredOutcome(
+  outcome?: FlashcardSrsRecord['lastOutcome']
+): boolean {
+  return outcome === 'good' || outcome === 'easy' || outcome === 'mastered';
+}
+
 /**
- * Zero-penalty Spaced Repetition scheduler tailored for middle & high school revision.
- * - Difficult / "À revoir" cards appear frequently (re-queued right away & next day).
- * - Mastered cards space out progressively: 1j -> 3j -> 7j -> 14j -> 30j -> 45j.
- * - Missing multiple days NEVER subtracts XP, points, ease harshly, or adds any penalty.
+ * Zero-penalty 4-level Spaced Repetition scheduler for middle & high school revision.
+ * - 'again' (À revoir): immediate re-queue today (0 days)
+ * - 'hard' (Difficile): gentle 1 day interval, soft ease floor 1.5
+ * - 'good' (Bien compris): progressive 1j -> 3j -> 7j -> 14j -> ... up to 45j
+ * - 'easy' (Maîtrisé): accelerated 3j -> 7j -> 15j -> 30j -> 45j
+ * Missing days NEVER penalizes XP, points, or adds punishments.
  */
 export function reviewSrsCard(
   prev: FlashcardSrsRecord | undefined,
   cardId: string,
-  mastered: boolean,
+  ratingOrMastered: FlashcardSrsRating | boolean,
   now = new Date()
 ): FlashcardSrsRecord {
+  const rating: FlashcardSrsRating =
+    typeof ratingOrMastered === 'boolean'
+      ? ratingOrMastered
+        ? 'good'
+        : 'again'
+      : ratingOrMastered;
+
   const nowIso = now.toISOString();
   const baseEase = prev?.ease ?? 2.5;
   const prevReps = prev?.repetitions ?? 0;
   const prevLapses = prev?.lapses ?? 0;
 
-  if (!mastered) {
-    // Gentle reset without punishment: bring card back right away (today / 4h later)
+  if (rating === 'again') {
     return {
       cardId,
       repetitions: 0,
       intervalDays: 0,
-      ease: Math.max(1.6, Number((baseEase - 0.15).toFixed(2))),
+      ease: Math.max(1.5, Number((baseEase - 0.15).toFixed(2))),
       lapses: prevLapses + 1,
       dueAt: nowIso,
       lastReviewedAt: nowIso,
-      lastOutcome: 'review',
+      lastOutcome: 'again',
+    };
+  }
+
+  if (rating === 'hard') {
+    const intervalDays = prevReps >= 2 ? 2 : 1;
+    const dueAt = new Date(now.getTime() + intervalDays * DAY_MS).toISOString();
+    return {
+      cardId,
+      repetitions: Math.max(1, prevReps),
+      intervalDays,
+      ease: Math.max(1.5, Number((baseEase - 0.05).toFixed(2))),
+      lapses: prevLapses,
+      dueAt,
+      lastReviewedAt: nowIso,
+      lastOutcome: 'hard',
     };
   }
 
   const nextReps = prevReps + 1;
   let intervalDays: number;
-  if (nextReps === 1) {
-    intervalDays = 1;
-  } else if (nextReps === 2) {
-    intervalDays = 3;
-  } else if (nextReps === 3) {
-    intervalDays = 7;
+
+  if (rating === 'easy') {
+    if (nextReps === 1) {
+      intervalDays = 3;
+    } else if (nextReps === 2) {
+      intervalDays = 7;
+    } else if (nextReps === 3) {
+      intervalDays = 15;
+    } else {
+      const prevInterval = Math.max(7, prev?.intervalDays ?? 7);
+      intervalDays = Math.min(45, Math.round(prevInterval * Math.max(2.1, baseEase)));
+    }
   } else {
-    const prevInterval = Math.max(3, prev?.intervalDays ?? 3);
-    intervalDays = Math.min(45, Math.round(prevInterval * baseEase));
+    // 'good'
+    if (nextReps === 1) {
+      intervalDays = 1;
+    } else if (nextReps === 2) {
+      intervalDays = 3;
+    } else if (nextReps === 3) {
+      intervalDays = 7;
+    } else {
+      const prevInterval = Math.max(3, prev?.intervalDays ?? 3);
+      intervalDays = Math.min(45, Math.round(prevInterval * baseEase));
+    }
   }
 
-  const nextEase = Math.min(2.8, Number((baseEase + 0.08).toFixed(2)));
+  const easeDelta = rating === 'easy' ? 0.14 : 0.08;
+  const nextEase = Math.min(2.9, Number((baseEase + easeDelta).toFixed(2)));
   const dueAt = new Date(now.getTime() + intervalDays * DAY_MS).toISOString();
 
   return {
@@ -57,8 +121,18 @@ export function reviewSrsCard(
     lapses: prevLapses,
     dueAt,
     lastReviewedAt: nowIso,
-    lastOutcome: 'mastered',
+    lastOutcome: rating,
   };
+}
+
+export function previewSrsIntervalLabel(
+  prev: FlashcardSrsRecord | undefined,
+  rating: FlashcardSrsRating
+): string {
+  const simulated = reviewSrsCard(prev, prev?.cardId ?? 'preview', rating);
+  if (simulated.intervalDays === 0) return 'Maintenant';
+  if (simulated.intervalDays === 1) return 'Demain (1 j)';
+  return `Dans ${simulated.intervalDays} j`;
 }
 
 export function isCardDueToday(
@@ -66,10 +140,9 @@ export function isCardDueToday(
   now = new Date()
 ): boolean {
   if (!record) return true;
-  if (record.lastOutcome === 'review') return true;
+  if (record.lastOutcome === 'again' || record.lastOutcome === 'review') return true;
   const dueTs = Date.parse(record.dueAt);
   if (!Number.isFinite(dueTs)) return true;
-  // End of today counts as due today so morning/afternoon reviews don't split awkwardly
   const endOfToday = new Date(now);
   endOfToday.setHours(23, 59, 59, 999);
   return dueTs <= endOfToday.getTime();
@@ -82,16 +155,23 @@ export function getCardPriorityScore(
   masteredSet: Set<string>
 ): number {
   const rec = srsCards[cardId];
-  if (reviewSet.has(cardId) || rec?.lastOutcome === 'review') {
-    return 0; // Difficult cards first
+  if (
+    reviewSet.has(cardId) ||
+    rec?.lastOutcome === 'again' ||
+    rec?.lastOutcome === 'review'
+  ) {
+    return 0; // Immediate review cards first
+  }
+  if (rec?.lastOutcome === 'hard') {
+    return 1; // Difficult cards right after
   }
   if (!rec && !masteredSet.has(cardId)) {
-    return 1; // New unreviewed cards next
+    return 2; // New unreviewed cards next
   }
   if (rec && isCardDueToday(rec)) {
-    return 2; // Scheduled due today
+    return 3; // Scheduled due today
   }
-  return 3 + (rec?.intervalDays ?? 1); // Already spaced out for later
+  return 4 + (rec?.intervalDays ?? 1); // Already spaced out for later
 }
 
 export function sortCardIdsBySrs<T extends { id: string }>(
@@ -114,7 +194,11 @@ export function sortCardIdsBySrs<T extends { id: string }>(
 
 export function formatNextReviewLabel(record?: FlashcardSrsRecord): string {
   if (!record) return 'Nouvelle carte';
-  if (record.lastOutcome === 'review' || record.intervalDays === 0) {
+  if (
+    record.lastOutcome === 'again' ||
+    record.lastOutcome === 'review' ||
+    record.intervalDays === 0
+  ) {
     return 'À revoir aujourd’hui';
   }
   if (isCardDueToday(record)) {
@@ -136,7 +220,7 @@ export function countDueCards(
 
   for (const id of cardIds) {
     const rec = srsCards[id];
-    const isDiff = reviewSet.has(id) || rec?.lastOutcome === 'review';
+    const isDiff = reviewSet.has(id) || isReviewOutcome(rec?.lastOutcome);
     if (isDiff) {
       difficult += 1;
       dueToday += 1;

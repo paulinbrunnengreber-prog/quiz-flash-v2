@@ -52,21 +52,39 @@ export default defineConfig(({ command }) => ({
             },
             workbox: {
               maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+              cleanupOutdatedCaches: true,
+              skipWaiting: true,
+              clientsClaim: true,
               globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,jpg}'],
-              globIgnores: ['**/bank/shards/**'],
-              navigateFallbackDenylist: [/^\/__/, /^\/api\//],
+              globIgnores: ['**/bank/shards/**', '**/bank/catalog.json'],
+              navigateFallbackDenylist: [/^\/__/, /^\/api\//, /^\/bank\//],
               runtimeCaching: [
                 {
-                  urlPattern: /\/bank\/.*\.json$/i,
-                  handler: 'CacheFirst',
+                  urlPattern: /\/bank\/catalog\.json(\?.*)?$/i,
+                  handler: 'NetworkFirst',
                   options: {
-                    cacheName: 'quizflash-bank-shards',
+                    cacheName: 'quizflash-bank-catalog-v2',
+                    networkTimeoutSeconds: 6,
                     expiration: {
-                      maxEntries: 25,
+                      maxEntries: 4,
+                      maxAgeSeconds: 60 * 60 * 24 * 3,
+                    },
+                    cacheableResponse: {
+                      statuses: [200],
+                    },
+                  },
+                },
+                {
+                  urlPattern: /\/bank\/shards\/.*\.json(\?.*)?$/i,
+                  handler: 'StaleWhileRevalidate',
+                  options: {
+                    cacheName: 'quizflash-bank-shards-v2',
+                    expiration: {
+                      maxEntries: 40,
                       maxAgeSeconds: 60 * 60 * 24 * 14,
                     },
                     cacheableResponse: {
-                      statuses: [0, 200],
+                      statuses: [200],
                     },
                   },
                 },

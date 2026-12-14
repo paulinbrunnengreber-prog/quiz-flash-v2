@@ -1,23 +1,22 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
-  BookOpen,
-  Brain,
-  Calendar,
   Compass,
   Home,
   Layers,
+  Loader2,
   LogIn,
-  Menu,
   Moon,
   Search,
   Sun,
   User,
-  Users,
-  X,
 } from 'lucide-react';
-import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
-import { ADMIN_EMAIL, ADMIN_EMAILS, auth } from './firebase';
+import {
+  getRedirectResult,
+  onAuthStateChanged,
+  User as FirebaseUser,
+} from 'firebase/auth';
+import { ADMIN_EMAIL, ADMIN_EMAILS, auth, authPersistenceReady } from './firebase';
 import {
   AppState,
   CustomFlashcard,
@@ -28,16 +27,24 @@ import {
   FlashcardGroupIconId,
   FlashcardSessionEntry,
   FlashcardSessionState,
+  FlashcardSrsRating,
+  GalaxyStatePrefs,
   GradeLevel,
   ImportedCourse,
+  KeyboardPreference,
   LunarChapter,
+  MainTab,
   MissionHistoryEntry,
   MultiplayerModeId,
   NotificationPreferences,
   OfflinePackRecord,
+  PlannerExam,
+  PlannerTask,
   ProfileCustomization,
   QuizQuestion,
+  ReviseSubView,
   SharedFlashcardGroupRecord,
+  SpaceSubView,
   SubjectId,
   WrongQuestionRecord,
 } from './types';
@@ -47,9 +54,18 @@ import {
   defaultColorForSubject,
   defaultIconForSubject,
 } from './data/flashcardGroups';
-import { DEFAULT_APP_STATE, loadAppState, saveAppState } from './utils/storage';
+import {
+  DEFAULT_APP_STATE,
+  DEFAULT_GALAXY_PREFS,
+  loadAppState,
+  saveAppState,
+} from './utils/storage';
 import { computeAdaptiveDifficultyUpdate } from './utils/smartRevision';
-import { reviewSrsCard } from './utils/spacedRepetition';
+import { isMasteredOutcome, reviewSrsCard } from './utils/spacedRepetition';
+import {
+  generateExamRevisionPlan,
+  postponeTaskOneDay,
+} from './utils/planningGenerator';
 import {
   queryBankQuestions,
   setCustomQuestionsCache,
@@ -89,22 +105,16 @@ import {
 } from './services/firebaseService';
 import { BrandLogoIcon } from './components/PlanetIcons';
 import { HomePage } from './components/HomePage';
-import { QuizPage } from './components/QuizPage';
-import { FlashcardsPage } from './pages/FlashcardsPage';
-import {
-  CoursesPage,
-  CoursesSubTab,
-  CourseTargetGroup,
-} from './components/CoursesPage';
-import { GalaxyPage } from './pages/GalaxyPage';
-import { PlanningPage } from './components/PlanningPage';
-import { FriendsPage } from './components/FriendsPage';
-import { ProfilePage } from './components/ProfilePage';
+import { ReviseHubPage } from './components/ReviseHubPage';
+import { MySpacePage } from './components/MySpacePage';
+import type { CoursesSubTab, CourseTargetGroup } from './components/CoursesPage';
 import { ActiveQuizConfig, QuizSessionModal } from './components/QuizSessionModal';
-import { AuthModal, CustomizeGalaxyModal } from './components/Modals';
+import {
+  AuthModal,
+  CustomizeGalaxyModal,
+  mapAuthError,
+} from './components/Modals';
 import { InfoPageKind, InfoPagesModal } from './components/InfoPagesModal';
-import { AdminPanelModal } from './components/AdminPanelModal';
-import { GlobalSearchModal } from './components/GlobalSearchModal';
 import {
   computeAppNotifications,
   isWithinQuietHours,
@@ -113,7 +123,39 @@ import {
 import { WelcomeTutorialModal } from './components/WelcomeTutorialModal';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 
-type NavTab =
+const QuizPage = lazy(() =>
+  import('./components/QuizPage').then((m) => ({ default: m.QuizPage }))
+);
+const FlashcardsPage = lazy(() =>
+  import('./pages/FlashcardsPage').then((m) => ({ default: m.FlashcardsPage }))
+);
+const CoursesPage = lazy(() =>
+  import('./components/CoursesPage').then((m) => ({ default: m.CoursesPage }))
+);
+const GalaxyPage = lazy(() =>
+  import('./pages/GalaxyPage').then((m) => ({ default: m.GalaxyPage }))
+);
+const PlanningPage = lazy(() =>
+  import('./components/PlanningPage').then((m) => ({ default: m.PlanningPage }))
+);
+const FriendsPage = lazy(() =>
+  import('./components/FriendsPage').then((m) => ({ default: m.FriendsPage }))
+);
+const ProfilePage = lazy(() =>
+  import('./components/ProfilePage').then((m) => ({ default: m.ProfilePage }))
+);
+const AdminPanelModal = lazy(() =>
+  import('./components/AdminPanelModal').then((m) => ({
+    default: m.AdminPanelModal,
+  }))
+);
+const GlobalSearchModal = lazy(() =>
+  import('./components/GlobalSearchModal').then((m) => ({
+    default: m.GlobalSearchModal,
+  }))
+);
+
+type LegacyNavTab =
   | 'home'
   | 'quiz'
   | 'flashcards'
@@ -123,33 +165,48 @@ type NavTab =
   | 'friends'
   | 'profile';
 
+const LazySectionFallback: React.FC = () => (
+  <div className="max-w-3xl mx-auto px-4 py-12 flex flex-col items-center justify-center gap-3 text-center">
+    <Loader2 className="w-7 h-7 animate-spin text-amber-500" />
+    <p className="text-xs font-bold text-slate-500 dark:text-slate-400">
+      Chargement de l’espace...
+    </p>
+  </div>
+);
+
 export function App() {
   const [state, setState] = useState<AppState>(() => loadAppState());
   const stateRef = useRef(state);
   stateRef.current = state;
 
-  const [activeTab, setActiveTab] = useState<NavTab>('home');
-  const [galaxyInitialSubject, setGalaxyInitialSubject] = useState<SubjectId | undefined>(
-    undefined
-  );
+  const [activeTab, setActiveTab] = useState<MainTab>('home');
+  const [reviseSubView, setReviseSubView] = useState<ReviseSubView>('hub');
+  const [spaceSubView, setSpaceSubView] = useState<SpaceSubView>('hub');
+
+  const [galaxyInitialSubject, setGalaxyInitialSubject] = useState<
+    SubjectId | undefined
+  >(undefined);
   const [galaxyInitialShowShop, setGalaxyInitialShowShop] = useState(false);
-  const [selectedChapter, setSelectedChapter] = useState<LunarChapter | null>(null);
+  const [selectedChapter, setSelectedChapter] = useState<LunarChapter | null>(
+    null
+  );
   const [coursesSubTab, setCoursesSubTab] = useState<CoursesSubTab>('courses');
   const [flashcardSubjectFilter, setFlashcardSubjectFilter] = useState<
     SubjectId | 'all'
   >('all');
-  const [flashcardChapterFilter, setFlashcardChapterFilter] = useState<string>('all');
+  const [flashcardChapterFilter, setFlashcardChapterFilter] =
+    useState<string>('all');
   const [activeQuiz, setActiveQuiz] = useState<ActiveQuizConfig | null>(null);
 
-  const [showMobileMore, setShowMobileMore] = useState(false);
   const [showAuthModal, setShowAuthModal] = useState(false);
+  const [authRedirectError, setAuthRedirectError] = useState<string | null>(
+    null
+  );
   const [showAdminModal, setShowAdminModal] = useState(false);
   const [showCustomizeModal, setShowCustomizeModal] = useState(false);
   const [showGlobalSearch, setShowGlobalSearch] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
-  const [showWelcomeTutorial, setShowWelcomeTutorial] = useState<boolean>(
-    () => !state.hasSeenWelcomeTutorial
-  );
+  const [showWelcomeTutorial, setShowWelcomeTutorial] = useState<boolean>(false);
   const [activeInfoPage, setActiveInfoPage] = useState<InfoPageKind | null>(
     null
   );
@@ -170,6 +227,9 @@ export function App() {
     sent: SharedFlashcardGroupRecord[];
   }>({ incoming: [], sent: [] });
   const hydratedUidRef = useRef<string | null>(null);
+  const redirectCheckedRef = useRef(false);
+
+  const isGuest = !firebaseUser;
 
   const isVerifiedAdmin = Boolean(
     firebaseUser &&
@@ -177,6 +237,14 @@ export function App() {
       ADMIN_EMAILS.includes(firebaseUser.email) &&
       firebaseUser.emailVerified
   );
+
+  const requireAccount = (): boolean => {
+    if (!firebaseUser) {
+      setShowAuthModal(true);
+      return false;
+    }
+    return true;
+  };
 
   const acceptedCloudFriends = useMemo(() => {
     if (!firebaseUser) return [];
@@ -236,12 +304,35 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  // Process Google OAuth redirect result once on mount (mobile Safari / redirect fallback)
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (user) => {
-      setFirebaseUser(user);
-      setAuthReady(true);
+    if (redirectCheckedRef.current) return;
+    redirectCheckedRef.current = true;
+    void (async () => {
+      try {
+        await authPersistenceReady;
+        await getRedirectResult(auth);
+      } catch (err) {
+        setAuthRedirectError(mapAuthError(err));
+        setShowAuthModal(true);
+      }
+    })();
+  }, []);
+
+  useEffect(() => {
+    let unsub = () => {};
+    let cancelled = false;
+    void authPersistenceReady.finally(() => {
+      if (cancelled) return;
+      unsub = onAuthStateChanged(auth, (user) => {
+        setFirebaseUser(user);
+        setAuthReady(true);
+      });
     });
-    return unsub;
+    return () => {
+      cancelled = true;
+      unsub();
+    };
   }, []);
 
   const flushCloudSync = async (uid: string) => {
@@ -409,6 +500,15 @@ export function App() {
               !hasPendingOffline && remotePlanner?.plannerTasks?.length
                 ? remotePlanner.plannerTasks
                 : prev.plannerTasks,
+            plannerExams:
+              !hasPendingOffline && remotePlanner?.plannerExams?.length
+                ? remotePlanner.plannerExams
+                : prev.plannerExams,
+            plannerReminderEnabled:
+              !hasPendingOffline &&
+              remotePrefs?.plannerReminderEnabled !== undefined
+                ? remotePrefs.plannerReminderEnabled
+                : prev.plannerReminderEnabled,
             challenges:
               !hasPendingOffline && remotePlanner?.challenges?.length
                 ? remotePlanner.challenges
@@ -417,12 +517,21 @@ export function App() {
               !hasPendingOffline && remoteCosmetics?.shop
                 ? remoteCosmetics.shop
                 : prev.shop,
+            galaxyPrefs:
+              !hasPendingOffline && remoteCosmetics?.galaxyPrefs
+                ? remoteCosmetics.galaxyPrefs
+                : prev.galaxyPrefs,
             theme:
               !hasPendingOffline && remotePrefs?.theme
                 ? remotePrefs.theme
                 : prev.theme,
+            keyboardPreference:
+              !hasPendingOffline && remotePrefs?.keyboardPreference
+                ? remotePrefs.keyboardPreference
+                : prev.keyboardPreference,
             hasSeenWelcomeTutorial:
-              prev.hasSeenWelcomeTutorial || Boolean(remotePrefs?.hasSeenWelcomeTutorial),
+              prev.hasSeenWelcomeTutorial ||
+              Boolean(remotePrefs?.hasSeenWelcomeTutorial),
             notificationPrefs:
               !hasPendingOffline && remotePrefs?.notificationPrefs
                 ? remotePrefs.notificationPrefs
@@ -433,9 +542,6 @@ export function App() {
                 : prev.readNotificationIds,
             offlinePacks: mergedOfflinePacks,
           };
-          if (nextState.hasSeenWelcomeTutorial) {
-            setShowWelcomeTutorial(false);
-          }
           void syncFriendProfile(uid, nextState).catch(() => {});
           return nextState;
         });
@@ -449,8 +555,11 @@ export function App() {
         const params = new URLSearchParams(window.location.search);
         const inviteCode = params.get('defi');
         if (inviteCode) {
-          await joinCloudRoom(inviteCode, uid, bundle.profile.name).catch(() => null);
-          setActiveTab('friends');
+          await joinCloudRoom(inviteCode, uid, bundle.profile.name).catch(
+            () => null
+          );
+          setActiveTab('space');
+          setSpaceSubView('friends');
           window.history.replaceState({}, '', window.location.pathname);
         }
       } catch (err) {
@@ -462,7 +571,10 @@ export function App() {
     const unsubRooms = subscribeUserRooms(uid, setCloudRooms);
     const unsubGroups = subscribeUserGroups(uid, setCloudGroups);
     const unsubReports = subscribeMyReports(uid, setCloudReports);
-    const unsubSharedGroups = subscribeSharedFlashcardGroups(uid, setSharedGroupsData);
+    const unsubSharedGroups = subscribeSharedFlashcardGroups(
+      uid,
+      setSharedGroupsData
+    );
 
     return () => {
       cancelled = true;
@@ -514,6 +626,7 @@ export function App() {
     firebaseUser,
     state.profile,
     state.theme,
+    state.keyboardPreference,
     state.missionHistory.length,
     state.wrongQuestions,
     state.masteredFlashcardIds,
@@ -525,8 +638,11 @@ export function App() {
     state.customFlashcards,
     state.importedCourses,
     state.plannerTasks,
+    state.plannerExams,
+    state.plannerReminderEnabled,
     state.challenges,
     state.shop,
+    state.galaxyPrefs,
     state.hasSeenWelcomeTutorial,
     state.notificationPrefs,
     state.readNotificationIds,
@@ -550,21 +666,61 @@ export function App() {
     }));
   };
 
-  const navigateTo = (tab: NavTab) => {
-    if (tab === 'galaxy') {
+  const handleToggleKeyboardPreference = (next: KeyboardPreference) => {
+    setState((prev) => ({
+      ...prev,
+      keyboardPreference: next,
+      notificationPrefs: {
+        ...prev.notificationPrefs,
+        keyboardPreference: next,
+      },
+    }));
+  };
+
+  const navigateToMain = (
+    tab: MainTab,
+    subView?: ReviseSubView | SpaceSubView
+  ) => {
+    setShowNotifications(false);
+    setActiveTab(tab);
+    if (tab === 'revise') {
+      const nextSub = (subView as ReviseSubView) ?? 'hub';
+      setReviseSubView(nextSub);
+      if (nextSub === 'flashcards') {
+        setFlashcardSubjectFilter('all');
+        setFlashcardChapterFilter('all');
+      }
+    } else if (tab === 'space') {
+      setSpaceSubView((subView as SpaceSubView) ?? 'hub');
+    } else if (tab === 'galaxy') {
       setSelectedChapter(null);
       setGalaxyInitialShowShop(false);
     }
-    if (tab === 'flashcards') {
-      setFlashcardSubjectFilter('all');
-      setFlashcardChapterFilter('all');
+  };
+
+  const navigateLegacyTab = (tab: LegacyNavTab) => {
+    switch (tab) {
+      case 'home':
+        navigateToMain('home');
+        break;
+      case 'quiz':
+      case 'flashcards':
+      case 'courses':
+        navigateToMain('revise', tab);
+        break;
+      case 'galaxy':
+        navigateToMain('galaxy');
+        break;
+      case 'planning':
+      case 'friends':
+      case 'profile':
+        navigateToMain('space', tab);
+        break;
     }
-    setShowMobileMore(false);
-    setShowNotifications(false);
-    setActiveTab(tab);
   };
 
   const markChapterVisited = (chapterId: string) => {
+    if (!firebaseUser) return;
     setState((prev) => ({
       ...prev,
       recentChapterIds: [
@@ -589,8 +745,9 @@ export function App() {
     setActiveTab('galaxy');
   };
 
-  const handleStartExpressMission = async () => {
-    const primarySubject = state.missionHistory[0]?.subjectId ?? 'maths';
+  const handleStartExpressMission = async (preferredSubjectId?: SubjectId) => {
+    const primarySubject =
+      preferredSubjectId ?? state.missionHistory[0]?.subjectId ?? 'maths';
     const slug = SUBJECT_ID_TO_BANK_SLUG[primarySubject];
     const bankQs = await queryBankQuestions({
       grade: state.profile.grade,
@@ -602,7 +759,7 @@ export function App() {
     const subj = getSubjectById(primarySubject);
     const fallbackQs = subj.chapters.flatMap((c) => c.questions).slice(0, 5);
     setActiveQuiz({
-      title: `Mission express 5 min · ${subj.name}`,
+      title: `Quiz express 5 questions · ${subj.name}`,
       subjectId: primarySubject,
       subjectSlug: slug,
       grade: state.profile.grade,
@@ -632,7 +789,9 @@ export function App() {
     }).catch(() => []);
     const fallbackQs = subj.chapters.flatMap((c) => c.questions).slice(0, 5);
     setActiveQuiz({
-      title: chapterTitle ? `${subj.name} — ${chapterTitle}` : `${subj.name} — Mission express`,
+      title: chapterTitle
+        ? `${subj.name} — ${chapterTitle}`
+        : `${subj.name} — Mission express`,
       subjectId,
       subjectSlug: slug,
       grade: state.profile.grade,
@@ -689,6 +848,7 @@ export function App() {
   };
 
   const handleLaunchWrongQuestionsQuiz = () => {
+    if (!requireAccount()) return;
     const unresolved = state.wrongQuestions.filter((w) => !w.resolved);
     if (unresolved.length === 0) return;
     const qs: QuizQuestion[] = unresolved.slice(0, 10).map((w) => ({
@@ -725,6 +885,9 @@ export function App() {
     wrongRecords: WrongQuestionRecord[];
     correctQuestionIds?: string[];
   }) => {
+    // Guest demo quiz stays read-only: no persistent XP, points, history, or cloud writes
+    if (!firebaseUser) return;
+
     const xpGain = Math.max(20, result.correctCount * 25);
     const pointsGain = Math.max(
       10,
@@ -751,7 +914,7 @@ export function App() {
       completedAt,
     };
 
-    if (firebaseUser && isOnlineNow) {
+    if (isOnlineNow) {
       void recordCloudMission(firebaseUser.uid, {
         id: missionId,
         subjectId: result.subjectId,
@@ -785,6 +948,17 @@ export function App() {
         result.scorePercent
       );
 
+      const basePrefs = prev.galaxyPrefs ?? DEFAULT_GALAXY_PREFS;
+      const updatedGoals = basePrefs.personalGoals.map((g) => {
+        if (g.kind !== 'quizzes') return g;
+        const nextCount = g.currentCount + 1;
+        return {
+          ...g,
+          currentCount: nextCount,
+          completed: nextCount >= g.targetCount,
+        };
+      });
+
       return {
         ...prev,
         profile: {
@@ -794,6 +968,10 @@ export function App() {
         shop: {
           ...prev.shop,
           virtualPoints: prev.shop.virtualPoints + pointsGain,
+        },
+        galaxyPrefs: {
+          ...basePrefs,
+          personalGoals: updatedGoals,
         },
         adaptiveDifficultyBySubject: {
           ...prev.adaptiveDifficultyBySubject,
@@ -813,37 +991,31 @@ export function App() {
                 : ch
             )
           : prev.challenges,
-        pendingCloudSync:
-          firebaseUser && !isOnlineNow
-            ? {
-                dirty: true,
-                pendingMissions: [
-                  ...prev.pendingCloudSync.pendingMissions,
-                  newMissionEntry,
-                ].slice(-30),
-                lastQueuedAt: completedAt,
-              }
-            : prev.pendingCloudSync,
+        pendingCloudSync: !isOnlineNow
+          ? {
+              dirty: true,
+              pendingMissions: [
+                ...prev.pendingCloudSync.pendingMissions,
+                newMissionEntry,
+              ].slice(-30),
+              lastQueuedAt: completedAt,
+            }
+          : prev.pendingCloudSync,
       };
     });
   };
 
   const handleOpenCoursesTab = (tab: CoursesSubTab = 'courses') => {
     setCoursesSubTab(tab);
-    setActiveTab('courses');
-  };
-
-  const handleOpenFlashcardsTab = () => {
-    setFlashcardSubjectFilter('all');
-    setFlashcardChapterFilter('all');
-    setActiveTab('flashcards');
+    navigateToMain('revise', 'courses');
   };
 
   const handleOpenFlashcardsForChapter = (chapter: LunarChapter) => {
     markChapterVisited(chapter.id);
     setFlashcardSubjectFilter(chapter.subjectId);
     setFlashcardChapterFilter(chapter.title);
-    setActiveTab('flashcards');
+    setActiveTab('revise');
+    setReviseSubView('flashcards');
   };
 
   const handleCreateFlashcardGroup = (input: {
@@ -860,6 +1032,7 @@ export function App() {
       subjectId: input.subjectId,
       createdAt: new Date().toISOString(),
     };
+    if (!requireAccount()) return created;
     setState((prev) => ({
       ...prev,
       flashcardGroups: [created, ...prev.flashcardGroups],
@@ -875,6 +1048,7 @@ export function App() {
       iconId: FlashcardGroupIconId;
     }
   ) => {
+    if (!requireAccount()) return;
     setState((prev) => ({
       ...prev,
       flashcardGroups: prev.flashcardGroups.map((g) =>
@@ -887,6 +1061,7 @@ export function App() {
   };
 
   const handleDeleteFlashcardGroup = (groupId: string) => {
+    if (!requireAccount()) return;
     setState((prev) => {
       const removedCardIds = new Set(
         prev.customFlashcards
@@ -910,6 +1085,7 @@ export function App() {
   };
 
   const handleMoveCustomFlashcard = (cardId: string, targetGroupId: string) => {
+    if (!requireAccount()) return;
     setState((prev) => {
       const destGroup = prev.flashcardGroups.find((g) => g.id === targetGroupId);
       if (!destGroup) return prev;
@@ -933,6 +1109,7 @@ export function App() {
     card: Omit<CustomFlashcard, 'id' | 'createdAt'>,
     editingId?: string
   ) => {
+    if (!requireAccount()) return;
     setState((prev) => {
       if (editingId) {
         return {
@@ -955,23 +1132,36 @@ export function App() {
   };
 
   const handleDeleteCustomFlashcard = (cardId: string) => {
+    if (!requireAccount()) return;
     setState((prev) => ({
       ...prev,
       customFlashcards: prev.customFlashcards.filter((c) => c.id !== cardId),
-      masteredFlashcardIds: prev.masteredFlashcardIds.filter((id) => id !== cardId),
+      masteredFlashcardIds: prev.masteredFlashcardIds.filter(
+        (id) => id !== cardId
+      ),
       reviewFlashcardIds: prev.reviewFlashcardIds.filter((id) => id !== cardId),
     }));
   };
 
-  const handleUpdateFlashcardSession = (session: FlashcardSessionState | undefined) => {
+  const handleUpdateFlashcardSession = (
+    session: FlashcardSessionState | undefined
+  ) => {
+    if (!firebaseUser) return;
     setState((prev) => ({
       ...prev,
       flashcardSession: session,
     }));
   };
 
-  const handleMarkFlashcard = (cardId: string, mastered: boolean) => {
+  const handleMarkFlashcard = (
+    cardId: string,
+    rating: FlashcardSrsRating | boolean
+  ) => {
+    // Guest demo stays non-persistent
+    if (!firebaseUser) return;
     setState((prev) => {
+      const nextSrs = reviewSrsCard(prev.srsCards[cardId], cardId, rating);
+      const mastered = isMasteredOutcome(nextSrs.lastOutcome);
       const masteredSet = new Set(prev.masteredFlashcardIds);
       const reviewSet = new Set(prev.reviewFlashcardIds);
       if (mastered) {
@@ -981,16 +1171,41 @@ export function App() {
         reviewSet.add(cardId);
         masteredSet.delete(cardId);
       }
-      const nextSrs = reviewSrsCard(prev.srsCards[cardId], cardId, mastered);
+
+      const xpGain =
+        rating === 'easy' || rating === true
+          ? 12
+          : rating === 'good'
+            ? 8
+            : rating === 'hard'
+              ? 5
+              : 3;
+      const ptsGain = mastered ? 5 : 2;
+
+      const basePrefs = prev.galaxyPrefs ?? DEFAULT_GALAXY_PREFS;
+      const updatedGoals = basePrefs.personalGoals.map((g) => {
+        if (g.kind !== 'flashcards') return g;
+        const nextCount = masteredSet.size;
+        return {
+          ...g,
+          currentCount: nextCount,
+          completed: nextCount >= g.targetCount,
+        };
+      });
+
       return {
         ...prev,
         profile: {
           ...prev.profile,
-          xp: prev.profile.xp + (mastered ? 10 : 4),
+          xp: prev.profile.xp + xpGain,
         },
         shop: {
           ...prev.shop,
-          virtualPoints: prev.shop.virtualPoints + (mastered ? 5 : 2),
+          virtualPoints: prev.shop.virtualPoints + ptsGain,
+        },
+        galaxyPrefs: {
+          ...basePrefs,
+          personalGoals: updatedGoals,
         },
         srsCards: {
           ...prev.srsCards,
@@ -1005,6 +1220,7 @@ export function App() {
   const handleLogFlashcardSession = (
     entry: Omit<FlashcardSessionEntry, 'id' | 'completedAt'>
   ) => {
+    if (!firebaseUser) return;
     const newEntry: FlashcardSessionEntry = {
       ...entry,
       id: `fc-hist-${Date.now()}`,
@@ -1044,6 +1260,7 @@ export function App() {
     share: SharedFlashcardGroupRecord,
     action: 'accept' | 'refuse'
   ) => {
+    if (!requireAccount()) return;
     if (action === 'refuse') {
       await respondToSharedFlashcardGroup(share.id, 'refused');
       return;
@@ -1087,6 +1304,7 @@ export function App() {
     subjectId: SubjectId,
     rawCards: { id: string; front: string; back: string }[]
   ) => {
+    if (!requireAccount()) return;
     if (rawCards.length === 0) return;
     const subj = getSubjectById(subjectId);
     const fallbackPool = subj.chapters.flatMap((c) =>
@@ -1190,6 +1408,7 @@ export function App() {
     targetGroup: CourseTargetGroup,
     imagePreview?: string
   ) => {
+    if (!requireAccount()) return;
     const lines = content
       .split(/\n+/)
       .map((l) => l.trim())
@@ -1272,6 +1491,7 @@ export function App() {
     course: ImportedCourse,
     targetGroup: CourseTargetGroup
   ): number => {
+    if (!requireAccount()) return 0;
     if (course.generatedCards.length === 0) return 0;
     const nowIso = new Date().toISOString();
 
@@ -1323,6 +1543,7 @@ export function App() {
   };
 
   const handleDeleteCourse = (courseId: string) => {
+    if (!requireAccount()) return;
     setState((prev) => ({
       ...prev,
       importedCourses: prev.importedCourses.filter((c) => c.id !== courseId),
@@ -1330,6 +1551,7 @@ export function App() {
   };
 
   const handleMarkErrorResolved = (errorId: string) => {
+    if (!requireAccount()) return;
     setState((prev) => ({
       ...prev,
       wrongQuestions: prev.wrongQuestions.map((w) =>
@@ -1338,22 +1560,14 @@ export function App() {
     }));
   };
 
-  const handleAddPlannerTask = (
-    day: string,
-    subjectId: SubjectId,
-    title: string,
-    durationMin: number
-  ) => {
+  const handleAddPlannerTask = (taskInput: Omit<PlannerTask, 'id'>) => {
+    if (!requireAccount()) return;
     setState((prev) => ({
       ...prev,
       plannerTasks: [
         {
-          id: `plan-${Date.now()}`,
-          day,
-          subjectId,
-          title,
-          durationMin,
-          done: false,
+          ...taskInput,
+          id: `plan-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
         },
         ...prev.plannerTasks,
       ],
@@ -1361,6 +1575,7 @@ export function App() {
   };
 
   const handleTogglePlannerTask = (taskId: string) => {
+    if (!requireAccount()) return;
     setState((prev) => ({
       ...prev,
       plannerTasks: prev.plannerTasks.map((t) =>
@@ -1369,14 +1584,103 @@ export function App() {
     }));
   };
 
+  const handlePostponePlannerTask = (taskId: string) => {
+    if (!requireAccount()) return;
+    setState((prev) => ({
+      ...prev,
+      plannerTasks: prev.plannerTasks.map((t) =>
+        t.id === taskId ? postponeTaskOneDay(t) : t
+      ),
+    }));
+  };
+
+  const handleEditPlannerTask = (
+    taskId: string,
+    patch: Partial<PlannerTask>
+  ) => {
+    if (!requireAccount()) return;
+    setState((prev) => ({
+      ...prev,
+      plannerTasks: prev.plannerTasks.map((t) =>
+        t.id === taskId ? { ...t, ...patch } : t
+      ),
+    }));
+  };
+
   const handleDeletePlannerTask = (taskId: string) => {
+    if (!requireAccount()) return;
     setState((prev) => ({
       ...prev,
       plannerTasks: prev.plannerTasks.filter((t) => t.id !== taskId),
     }));
   };
 
-  const handleLaunchChallenge = async (challengeOrRoomCode: string, isRoom?: boolean) => {
+  const handleAddPlannerExam = (
+    examInput: Omit<PlannerExam, 'id' | 'createdAt'>
+  ) => {
+    if (!requireAccount()) return;
+    const exam: PlannerExam = {
+      ...examInput,
+      id: `exam-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      createdAt: new Date().toISOString(),
+    };
+    const generatedTasks = generateExamRevisionPlan({ exam });
+    setState((prev) => ({
+      ...prev,
+      plannerExams: [exam, ...prev.plannerExams],
+      plannerTasks: [...generatedTasks, ...prev.plannerTasks],
+    }));
+  };
+
+  const handleDeletePlannerExam = (examId: string) => {
+    if (!requireAccount()) return;
+    setState((prev) => ({
+      ...prev,
+      plannerExams: prev.plannerExams.filter((ex) => ex.id !== examId),
+      plannerTasks: prev.plannerTasks.filter((t) => t.sourceExamId !== examId),
+    }));
+  };
+
+  const handleTogglePlannerReminder = (enabled: boolean) => {
+    if (!requireAccount()) return;
+    setState((prev) => ({
+      ...prev,
+      plannerReminderEnabled: enabled,
+      notificationPrefs: {
+        ...prev.notificationPrefs,
+        plannerReminderEnabled: enabled,
+        categories: {
+          ...prev.notificationPrefs.categories,
+          plannerReminders: enabled,
+        },
+      },
+    }));
+  };
+
+  const handleLaunchPlanningActivity = (
+    kind: 'course' | 'flashcards' | 'quiz',
+    subjectId: SubjectId,
+    chapterTitle?: string
+  ) => {
+    if (kind === 'course') {
+      navigateToMain('revise', 'courses');
+      return;
+    }
+    if (kind === 'flashcards') {
+      setFlashcardSubjectFilter(subjectId);
+      setFlashcardChapterFilter(chapterTitle || 'all');
+      setActiveTab('revise');
+      setReviseSubView('flashcards');
+      return;
+    }
+    void handleStartSubjectMission(subjectId, undefined, chapterTitle);
+  };
+
+  const handleLaunchChallenge = async (
+    challengeOrRoomCode: string,
+    isRoom?: boolean
+  ) => {
+    if (!requireAccount()) return;
     if (isRoom) {
       const room = cloudRooms.find((r) => r.code === challengeOrRoomCode);
       if (!room) return;
@@ -1430,44 +1734,26 @@ export function App() {
     mode: MultiplayerModeId,
     targetScore: number
   ) => {
-    const subj = getSubjectById(subjectId);
-    if (firebaseUser) {
-      await createCloudRoom({
-        hostUid: firebaseUser.uid,
-        hostName: state.profile.name,
-        mode,
-        grade: state.profile.grade,
-        subjectId,
-        chapterTitle: subj.chapters[0].title,
-        targetScore,
-      });
-      return;
+    if (!firebaseUser) {
+      setShowAuthModal(true);
+      throw new Error('Connecte-toi pour créer un salon multijoueur.');
     }
-
-    const randomCode = `QF-${Math.floor(100 + Math.random() * 900)}`;
-    setState((prev) => ({
-      ...prev,
-      challenges: [
-        {
-          id: `ch-${Date.now()}`,
-          code: randomCode,
-          mode,
-          challengerName: prev.profile.name,
-          subjectId,
-          subjectSlug: subj.bankSlug,
-          chapterTitle: subj.chapters[0].title,
-          targetScore,
-          status: 'pending',
-        },
-        ...prev.challenges,
-      ],
-    }));
+    const subj = getSubjectById(subjectId);
+    await createCloudRoom({
+      hostUid: firebaseUser.uid,
+      hostName: state.profile.name,
+      mode,
+      grade: state.profile.grade,
+      subjectId,
+      chapterTitle: subj.chapters[0].title,
+      targetScore,
+    });
   };
 
   const handleJoinRoomByCode = async (code: string) => {
     if (!firebaseUser) {
       setShowAuthModal(true);
-      return;
+      throw new Error('Connecte-toi pour rejoindre un salon par code.');
     }
     const room = await joinCloudRoom(code, firebaseUser.uid, state.profile.name);
     if (!room) {
@@ -1491,10 +1777,12 @@ export function App() {
     requestId: string,
     status: 'accepted' | 'blocked'
   ) => {
+    if (!requireAccount()) return;
     await respondCloudFriendRequest(requestId, status);
   };
 
   const handleBlockFriend = (friendId: string) => {
+    if (!requireAccount()) return;
     setState((prev) => ({
       ...prev,
       friends: prev.friends.map((f) =>
@@ -1504,6 +1792,7 @@ export function App() {
   };
 
   const handleUnblockLocalFriend = (friendId: string) => {
+    if (!requireAccount()) return;
     setState((prev) => ({
       ...prev,
       friends: prev.friends.map((f) =>
@@ -1513,34 +1802,22 @@ export function App() {
   };
 
   const handleUnblockCloudFriend = async (requestId: string) => {
+    if (!requireAccount()) return;
     await unblockCloudFriendRequest(requestId);
   };
 
   const handleCreateGroup = async (name: string) => {
-    if (firebaseUser) {
-      await createCloudGroup(firebaseUser.uid, state.profile.name, name);
-      return;
+    if (!firebaseUser) {
+      setShowAuthModal(true);
+      throw new Error('Connecte-toi pour créer un groupe d’étude.');
     }
-    const code = `GRP-${Math.floor(100 + Math.random() * 900)}`;
-    setState((prev) => ({
-      ...prev,
-      privateGroups: [
-        {
-          id: `grp-${Date.now()}`,
-          name,
-          inviteCode: code,
-          memberNames: [prev.profile.name],
-          createdAt: new Date().toISOString(),
-        },
-        ...prev.privateGroups,
-      ],
-    }));
+    await createCloudGroup(firebaseUser.uid, state.profile.name, name);
   };
 
   const handleJoinGroupByCode = async (code: string) => {
     if (!firebaseUser) {
       setShowAuthModal(true);
-      return;
+      throw new Error('Connecte-toi pour rejoindre un groupe.');
     }
     const grp = await joinCloudGroup(code, firebaseUser.uid, state.profile.name);
     if (!grp) {
@@ -1570,6 +1847,7 @@ export function App() {
   };
 
   const handleUpdateGrade = (grade: GradeLevel) => {
+    if (!requireAccount()) return;
     setState((prev) => ({
       ...prev,
       profile: { ...prev.profile, grade },
@@ -1577,6 +1855,7 @@ export function App() {
   };
 
   const handleToggleSubject = (subjectId: SubjectId) => {
+    if (!requireAccount()) return;
     setState((prev) => {
       const exists = prev.profile.enabledSubjects.includes(subjectId);
       if (exists && prev.profile.enabledSubjects.length <= 1) {
@@ -1619,6 +1898,7 @@ export function App() {
     grade: GradeLevel;
     customization: ProfileCustomization;
   }) => {
+    if (!requireAccount()) return;
     setState((prev) => {
       const nextState: AppState = {
         ...prev,
@@ -1702,6 +1982,7 @@ export function App() {
   };
 
   const handleUnlockShopItem = (item: GalacticShopItem) => {
+    if (!requireAccount()) return;
     setState((prev) => {
       if (prev.shop.unlockedItemIds.includes(item.id)) return prev;
       if (prev.shop.virtualPoints < item.pricePoints) return prev;
@@ -1721,6 +2002,7 @@ export function App() {
     item: GalacticShopItem,
     targetPlanetId?: SubjectId
   ) => {
+    if (!requireAccount()) return;
     setState((prev) => {
       const owned =
         item.pricePoints === 0 || prev.shop.unlockedItemIds.includes(item.id);
@@ -1729,7 +2011,35 @@ export function App() {
     });
   };
 
+  const handleUpdateGalaxyPrefs = (patch: Partial<GalaxyStatePrefs>) => {
+    const patchKeys = Object.keys(patch);
+    const isOnlyLightweightToggle =
+      patchKeys.length === 1 && patchKeys[0] === 'lightweightGraphics';
+    if (!isOnlyLightweightToggle && !requireAccount()) return;
+
+    setState((prev) => {
+      const base = prev.galaxyPrefs ?? DEFAULT_GALAXY_PREFS;
+      return {
+        ...prev,
+        galaxyPrefs: {
+          ...base,
+          ...patch,
+          customPlanetNames:
+            patch.customPlanetNames ?? base.customPlanetNames,
+          planetFlags: patch.planetFlags ?? base.planetFlags,
+          discoveredNodeIds:
+            patch.discoveredNodeIds ?? base.discoveredNodeIds,
+          earnedTrophyIds: patch.earnedTrophyIds ?? base.earnedTrophyIds,
+          completedMissionIds:
+            patch.completedMissionIds ?? base.completedMissionIds,
+          personalGoals: patch.personalGoals ?? base.personalGoals,
+        },
+      };
+    });
+  };
+
   const handleSaveOfflinePack = (pack: OfflinePackRecord) => {
+    if (!requireAccount()) return;
     setState((prev) => {
       const filtered = prev.offlinePacks.filter((p) => p.id !== pack.id);
       return {
@@ -1740,6 +2050,7 @@ export function App() {
   };
 
   const handleRemoveOfflinePack = (packId: string) => {
+    if (!requireAccount()) return;
     setState((prev) => ({
       ...prev,
       offlinePacks: prev.offlinePacks.filter((p) => p.id !== packId),
@@ -1747,6 +2058,7 @@ export function App() {
   };
 
   const handleUpdateNotificationPrefs = (prefs: NotificationPreferences) => {
+    if (!requireAccount()) return;
     setState((prev) => ({
       ...prev,
       notificationPrefs: prefs,
@@ -1756,7 +2068,9 @@ export function App() {
   const handleMarkNotificationsRead = (ids: string[]) => {
     if (ids.length === 0) return;
     setState((prev) => {
-      const merged = Array.from(new Set([...prev.readNotificationIds, ...ids])).slice(-200);
+      const merged = Array.from(
+        new Set([...prev.readNotificationIds, ...ids])
+      ).slice(-200);
       return {
         ...prev,
         readNotificationIds: merged,
@@ -1787,26 +2101,24 @@ export function App() {
   const handleDeleteAccount = async () => {
     await deleteCloudAccount(state.profile.friendCode);
     setState(DEFAULT_APP_STATE);
-    setActiveTab('home');
+    navigateToMain('home');
   };
 
   const handleResetProgress = () => {
     setState(DEFAULT_APP_STATE);
-    setActiveTab('home');
+    navigateToMain('home');
   };
 
-  const desktopNavItems: { id: NavTab; label: string; icon: React.ReactNode }[] = [
+  const navItems: { id: MainTab; label: string; icon: React.ReactNode }[] = [
     { id: 'home', label: 'Accueil', icon: <Home className="w-4 h-4" /> },
-    { id: 'quiz', label: 'Quiz', icon: <Brain className="w-4 h-4" /> },
-    { id: 'flashcards', label: 'Flashcards', icon: <Layers className="w-4 h-4" /> },
-    { id: 'courses', label: 'Mes cours', icon: <BookOpen className="w-4 h-4" /> },
+    { id: 'revise', label: 'Réviser', icon: <Layers className="w-4 h-4" /> },
     { id: 'galaxy', label: 'Galaxie', icon: <Compass className="w-4 h-4" /> },
-    { id: 'planning', label: 'Planning', icon: <Calendar className="w-4 h-4" /> },
-    { id: 'friends', label: 'Amis', icon: <Users className="w-4 h-4" /> },
-    { id: 'profile', label: 'Profil', icon: <User className="w-4 h-4" /> },
+    { id: 'space', label: 'Mon espace', icon: <User className="w-4 h-4" /> },
   ];
 
-  const reduceEffects = state.profile.customization?.visualEffectsEnabled === false;
+  const reduceEffects =
+    state.profile.customization?.visualEffectsEnabled === false ||
+    Boolean(state.galaxyPrefs?.lightweightGraphics);
 
   return (
     <div
@@ -1815,32 +2127,32 @@ export function App() {
       }`}
     >
       {/* Top Header */}
-      <header className="print:hidden sticky top-0 z-30 backdrop-blur-md bg-white/90 dark:bg-[#090A1E]/90 border-b border-slate-200 dark:border-[#1E2252]">
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-3">
+      <header className="print:hidden sticky top-0 z-30 pt-safe backdrop-blur-md bg-white/90 dark:bg-[#090A1E]/90 border-b border-slate-200 dark:border-[#1E2252]">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 h-15 sm:h-16 flex items-center justify-between gap-2 sm:gap-3">
           <button
             type="button"
-            onClick={() => navigateTo('home')}
-            className="flex items-center gap-2 text-left cursor-pointer whitespace-nowrap shrink-0"
+            onClick={() => navigateToMain('home')}
+            className="min-h-[44px] flex items-center gap-2 text-left cursor-pointer whitespace-nowrap shrink-0"
           >
-            <BrandLogoIcon size={32} />
+            <BrandLogoIcon size={30} />
             <span className="font-display font-extrabold text-lg sm:text-xl tracking-tight text-slate-900 dark:text-white">
               QuizFlash
             </span>
           </button>
 
-          {/* Desktop 8-Tab Navigation */}
+          {/* Desktop 4-Destination Navigation */}
           <nav
             aria-label="Menu principal"
-            className="hidden lg:flex items-center gap-1 text-xs xl:text-sm font-bold"
+            className="hidden lg:flex items-center gap-1.5 text-sm font-bold"
           >
-            {desktopNavItems.map((item) => {
+            {navItems.map((item) => {
               const active = activeTab === item.id;
               return (
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => navigateTo(item.id)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 xl:px-3 py-1.5 rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  onClick={() => navigateToMain(item.id)}
+                  className={`min-h-[44px] inline-flex items-center gap-2 px-3.5 py-2 rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                     active
                       ? 'bg-amber-400 text-slate-950 border-2 border-slate-950 shadow-[0_2px_0_#09091a]'
                       : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#171A46]'
@@ -1862,10 +2174,12 @@ export function App() {
               onClick={() => setShowGlobalSearch(true)}
               aria-label="Recherche globale (Ctrl+K)"
               title="Rechercher partout (Ctrl+K)"
-              className="h-10 px-2.5 sm:px-3 rounded-xl bg-slate-100 dark:bg-[#15173D] hover:bg-slate-200 dark:hover:bg-[#1E2154] border border-slate-300 dark:border-[#32377A] flex items-center gap-1.5 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+              className="touch-target px-2.5 sm:px-3 rounded-xl bg-slate-100 dark:bg-[#15173D] hover:bg-slate-200 dark:hover:bg-[#1E2154] border border-slate-300 dark:border-[#32377A] flex items-center justify-center gap-1.5 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
             >
               <Search className="w-4 h-4 text-indigo-500 dark:text-amber-300" />
-              <span className="hidden xl:inline text-xs font-bold">Rechercher</span>
+              <span className="hidden xl:inline text-xs font-bold">
+                Rechercher
+              </span>
             </button>
 
             {/* Notifications Bell */}
@@ -1875,7 +2189,7 @@ export function App() {
                 onClick={() => setShowNotifications((p) => !p)}
                 aria-label="Notifications"
                 title="Centre de notifications"
-                className="relative w-10 h-10 rounded-xl bg-slate-100 dark:bg-[#15173D] hover:bg-slate-200 dark:hover:bg-[#1E2154] border border-slate-300 dark:border-[#32377A] flex items-center justify-center text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
+                className="relative touch-target rounded-xl bg-slate-100 dark:bg-[#15173D] hover:bg-slate-200 dark:hover:bg-[#1E2154] border border-slate-300 dark:border-[#32377A] flex items-center justify-center text-slate-700 dark:text-slate-200 transition-colors cursor-pointer"
               >
                 <Bell className="w-4 h-4 text-amber-500 dark:text-amber-300" />
                 {unreadNotificationCount > 0 && (
@@ -1898,7 +2212,7 @@ export function App() {
                     if (isFeedback) {
                       setActiveInfoPage('feedback');
                     } else {
-                      navigateTo(tab);
+                      navigateLegacyTab(tab);
                     }
                   }}
                 />
@@ -1913,7 +2227,7 @@ export function App() {
                   ? 'Passer au thème clair'
                   : 'Passer au thème sombre'
               }
-              className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-[#15173D] hover:bg-slate-200 dark:hover:bg-[#1E2154] border border-slate-300 dark:border-[#32377A] flex items-center justify-center text-amber-500 dark:text-amber-300 transition-colors cursor-pointer"
+              className="touch-target rounded-xl bg-slate-100 dark:bg-[#15173D] hover:bg-slate-200 dark:hover:bg-[#1E2154] border border-slate-300 dark:border-[#32377A] flex items-center justify-center text-amber-500 dark:text-amber-300 transition-colors cursor-pointer"
             >
               {state.theme === 'dark' ? (
                 <Sun className="w-4 h-4" />
@@ -1925,11 +2239,16 @@ export function App() {
             <button
               type="button"
               onClick={() => setShowAuthModal(true)}
-              className="pop-btn inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#161942] hover:bg-slate-200 dark:hover:bg-[#1F2359] text-slate-900 dark:text-slate-100 text-xs sm:text-sm font-semibold border border-slate-300 dark:border-[#353A82] cursor-pointer whitespace-nowrap"
+              aria-label={
+                state.profile.isSignedIn
+                  ? `Compte ${state.profile.name}`
+                  : 'Connexion'
+              }
+              className="pop-btn min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 rounded-xl bg-slate-100 dark:bg-[#161942] hover:bg-slate-200 dark:hover:bg-[#1F2359] text-slate-900 dark:text-slate-100 text-xs sm:text-sm font-semibold border border-slate-300 dark:border-[#353A82] cursor-pointer whitespace-nowrap"
             >
-              <LogIn className="w-4 h-4 text-indigo-500 dark:text-indigo-300" />
+              <LogIn className="w-4 h-4 text-indigo-500 dark:text-indigo-300 shrink-0" />
               <span className="hidden sm:inline">
-                {state.profile.isSignedIn ? state.profile.name : 'Connexion'}
+                {firebaseUser ? state.profile.name : 'Connexion'}
               </span>
             </button>
           </div>
@@ -1938,192 +2257,245 @@ export function App() {
 
       {/* Main Content */}
       <main
-        className={`flex-1 w-full mx-auto px-4 sm:px-6 pt-6 pb-24 lg:pb-10 ${
+        className={`flex-1 w-full mx-auto px-3 sm:px-6 pt-4 sm:pt-6 pb-nav-safe lg:pb-10 ${
           activeTab === 'galaxy' ? 'max-w-6xl' : 'max-w-5xl'
         }`}
       >
         {activeTab === 'home' && (
           <HomePage
             state={state}
-            onStartExpressMission={handleStartExpressMission}
-            onStartSubjectMission={(subjectId, diff) => {
-              void handleStartSubjectMission(subjectId, diff);
-            }}
-            onLaunchWrongQuestionsQuiz={handleLaunchWrongQuestionsQuiz}
-            onOpenQuizTab={() => navigateTo('quiz')}
-            onOpenGalaxy={handleOpenGalaxy}
+            isGuest={isGuest}
+            onOpenConnectPrompt={() => setShowAuthModal(true)}
+            onOpenRevise={(sub) => navigateToMain('revise', sub ?? 'hub')}
+            onOpenGalaxy={(subjId) => handleOpenGalaxy(subjId, false)}
+            onOpenSpace={(sub) => navigateToMain('space', sub ?? 'hub')}
             onOpenChapter={handleOpenChapter}
-            onOpenFlashcards={handleOpenFlashcardsTab}
-            onOpenCoursesTab={handleOpenCoursesTab}
-            onOpenPlanning={() => navigateTo('planning')}
-            onOpenFriends={() => navigateTo('friends')}
-            onOpenCustomizeGalaxy={() => setShowCustomizeModal(true)}
+            onQuickQuiz={(subjId) => {
+              void handleStartExpressMission(subjId);
+            }}
             onOpenInfoPage={(p) => setActiveInfoPage(p)}
           />
         )}
 
-        {activeTab === 'quiz' && (
-          <QuizPage
+        {activeTab === 'revise' && (
+          <ReviseHubPage
             state={state}
-            onLaunchQuiz={(config) => setActiveQuiz(config)}
-            onLaunchWrongQuestionsQuiz={handleLaunchWrongQuestionsQuiz}
-            onSaveOfflinePack={handleSaveOfflinePack}
-          />
-        )}
+            isGuest={isGuest}
+            subView={reviseSubView}
+            onSelectSubView={(sub) => setReviseSubView(sub)}
+          >
+            <Suspense fallback={<LazySectionFallback />}>
+              {reviseSubView === 'quiz' && (
+                <QuizPage
+                  state={state}
+                  isGuest={isGuest}
+                  onOpenConnectPrompt={() => setShowAuthModal(true)}
+                  onLaunchQuiz={(config) => setActiveQuiz(config)}
+                  onLaunchWrongQuestionsQuiz={handleLaunchWrongQuestionsQuiz}
+                  onSaveOfflinePack={handleSaveOfflinePack}
+                />
+              )}
 
-        {activeTab === 'flashcards' && (
-          <FlashcardsPage
-            state={state}
-            isCloudSignedIn={Boolean(firebaseUser)}
-            acceptedCloudFriends={acceptedCloudFriends}
-            incomingSharedGroups={sharedGroupsData.incoming}
-            sentSharedGroups={sharedGroupsData.sent}
-            initialSubjectFilter={flashcardSubjectFilter}
-            initialChapterTitle={flashcardChapterFilter}
-            onMarkFlashcard={handleMarkFlashcard}
-            onCreateFlashcardGroup={handleCreateFlashcardGroup}
-            onUpdateFlashcardGroup={handleUpdateFlashcardGroup}
-            onDeleteFlashcardGroup={handleDeleteFlashcardGroup}
-            onSaveCustomFlashcard={handleSaveCustomFlashcard}
-            onMoveCustomFlashcard={handleMoveCustomFlashcard}
-            onDeleteCustomFlashcard={handleDeleteCustomFlashcard}
-            onUpdateSession={handleUpdateFlashcardSession}
-            onShareGroupWithFriend={handleShareFlashcardGroup}
-            onRespondSharedGroup={handleRespondSharedFlashcardGroup}
-            onLaunchSharedDeckCoop={handleLaunchSharedDeckCoop}
-            onLogFlashcardSession={handleLogFlashcardSession}
-            onOpenConnectPrompt={() => setShowAuthModal(true)}
-            onGoToCourses={() => handleOpenCoursesTab('courses')}
-          />
-        )}
+              {reviseSubView === 'flashcards' && (
+                <FlashcardsPage
+                  state={state}
+                  isGuest={isGuest}
+                  isCloudSignedIn={Boolean(firebaseUser)}
+                  acceptedCloudFriends={acceptedCloudFriends}
+                  incomingSharedGroups={sharedGroupsData.incoming}
+                  sentSharedGroups={sharedGroupsData.sent}
+                  initialSubjectFilter={flashcardSubjectFilter}
+                  initialChapterTitle={flashcardChapterFilter}
+                  keyboardPreference={state.keyboardPreference}
+                  onToggleKeyboardPreference={handleToggleKeyboardPreference}
+                  onMarkFlashcard={handleMarkFlashcard}
+                  onCreateFlashcardGroup={handleCreateFlashcardGroup}
+                  onUpdateFlashcardGroup={handleUpdateFlashcardGroup}
+                  onDeleteFlashcardGroup={handleDeleteFlashcardGroup}
+                  onSaveCustomFlashcard={handleSaveCustomFlashcard}
+                  onMoveCustomFlashcard={handleMoveCustomFlashcard}
+                  onDeleteCustomFlashcard={handleDeleteCustomFlashcard}
+                  onUpdateSession={handleUpdateFlashcardSession}
+                  onShareGroupWithFriend={handleShareFlashcardGroup}
+                  onRespondSharedGroup={handleRespondSharedFlashcardGroup}
+                  onLaunchSharedDeckCoop={handleLaunchSharedDeckCoop}
+                  onLogFlashcardSession={handleLogFlashcardSession}
+                  onOpenConnectPrompt={() => setShowAuthModal(true)}
+                  onGoToCourses={() => handleOpenCoursesTab('courses')}
+                />
+              )}
 
-        {activeTab === 'courses' && (
-          <CoursesPage
-            state={state}
-            activeSubTab={coursesSubTab}
-            onChangeSubTab={setCoursesSubTab}
-            onImportCourse={handleImportCourse}
-            onSaveCourseCardsToGroup={handleSaveCourseCardsToGroup}
-            onDeleteCourse={handleDeleteCourse}
-            onOpenCourseInFlashcards={(course) => {
-              setFlashcardSubjectFilter(course.subjectId);
-              setFlashcardChapterFilter(`course:${course.title}`);
-              setActiveTab('flashcards');
-            }}
-            onLaunchQuiz={(config) => setActiveQuiz(config)}
-            onLaunchWrongQuestionsQuiz={handleLaunchWrongQuestionsQuiz}
-            onMarkErrorResolved={handleMarkErrorResolved}
-          />
+              {reviseSubView === 'courses' && (
+                <CoursesPage
+                  state={state}
+                  isGuest={isGuest}
+                  onOpenConnectPrompt={() => setShowAuthModal(true)}
+                  activeSubTab={coursesSubTab}
+                  onChangeSubTab={setCoursesSubTab}
+                  onImportCourse={handleImportCourse}
+                  onSaveCourseCardsToGroup={handleSaveCourseCardsToGroup}
+                  onDeleteCourse={handleDeleteCourse}
+                  onOpenCourseInFlashcards={(course) => {
+                    setFlashcardSubjectFilter(course.subjectId);
+                    setFlashcardChapterFilter(`course:${course.title}`);
+                    setActiveTab('revise');
+                    setReviseSubView('flashcards');
+                  }}
+                  onLaunchQuiz={(config) => setActiveQuiz(config)}
+                  onLaunchWrongQuestionsQuiz={handleLaunchWrongQuestionsQuiz}
+                  onMarkErrorResolved={handleMarkErrorResolved}
+                />
+              )}
+            </Suspense>
+          </ReviseHubPage>
         )}
 
         {activeTab === 'galaxy' && (
-          <GalaxyPage
-            state={state}
-            initialSubjectId={galaxyInitialSubject}
-            initialShowShop={galaxyInitialShowShop}
-            selectedChapter={selectedChapter}
-            onSelectChapter={(ch) => {
-              if (ch) markChapterVisited(ch.id);
-              setSelectedChapter(ch);
-            }}
-            onLaunchQuiz={(quiz) => setActiveQuiz(quiz)}
-            onOpenFlashcardsForChapter={handleOpenFlashcardsForChapter}
-            onUnlockShopItem={handleUnlockShopItem}
-            onEquipShopItem={handleEquipShopItem}
-          />
+          <Suspense fallback={<LazySectionFallback />}>
+            <GalaxyPage
+              state={state}
+              isGuest={isGuest}
+              onOpenConnectPrompt={() => setShowAuthModal(true)}
+              initialSubjectId={galaxyInitialSubject}
+              initialShowShop={galaxyInitialShowShop}
+              selectedChapter={selectedChapter}
+              onSelectChapter={(ch) => {
+                if (ch) markChapterVisited(ch.id);
+                setSelectedChapter(ch);
+              }}
+              onLaunchQuiz={(quiz) => setActiveQuiz(quiz)}
+              onOpenFlashcardsForChapter={handleOpenFlashcardsForChapter}
+              onUnlockShopItem={handleUnlockShopItem}
+              onEquipShopItem={handleEquipShopItem}
+              onUpdateGalaxyPrefs={handleUpdateGalaxyPrefs}
+            />
+          </Suspense>
         )}
 
-        {activeTab === 'planning' && (
-          <PlanningPage
+        {activeTab === 'space' && (
+          <MySpacePage
             state={state}
-            onAddTask={handleAddPlannerTask}
-            onToggleTask={handleTogglePlannerTask}
-            onDeleteTask={handleDeletePlannerTask}
-            onLaunchSubjectQuiz={(subjId) => {
-              void handleStartSubjectMission(subjId);
-            }}
-          />
-        )}
-
-        {activeTab === 'friends' && (
-          <FriendsPage
-            state={state}
-            isCloudSignedIn={Boolean(firebaseUser)}
-            currentUid={firebaseUser?.uid}
-            cloudRequests={cloudRequests}
-            cloudRooms={cloudRooms}
-            cloudGroups={cloudGroups}
-            incomingSharedGroups={sharedGroupsData.incoming}
-            onRespondSharedGroup={handleRespondSharedFlashcardGroup}
-            onLaunchSharedGroupCoopByShare={handleLaunchSharedGroupCoopByShare}
-            onSendFriendInviteByCode={handleSendFriendInviteByCode}
-            onRespondFriendRequest={handleRespondFriendRequest}
-            onBlockLocalFriend={handleBlockFriend}
-            onCreateGroup={handleCreateGroup}
-            onJoinGroupByCode={handleJoinGroupByCode}
-            onLaunchChallenge={handleLaunchChallenge}
-            onCreateChallenge={handleCreateChallenge}
-            onJoinRoomByCode={handleJoinRoomByCode}
+            isGuest={isGuest}
+            subView={spaceSubView}
+            onSelectSubView={(sub) => setSpaceSubView(sub)}
             onOpenConnectPrompt={() => setShowAuthModal(true)}
-          />
-        )}
-
-        {activeTab === 'profile' && (
-          <ProfilePage
-            state={state}
-            firebaseUser={firebaseUser}
-            cloudRequests={cloudRequests}
-            isVerifiedAdmin={isVerifiedAdmin}
-            isCloudSignedIn={Boolean(firebaseUser)}
-            isSyncingCloud={isSyncingCloud}
-            onUpdateGrade={handleUpdateGrade}
-            onToggleSubject={handleToggleSubject}
             onToggleTheme={toggleTheme}
-            onSaveProfileCustomization={handleSaveProfileCustomization}
-            onUpdateNotificationPrefs={handleUpdateNotificationPrefs}
-            onUnblockCloudFriend={handleUnblockCloudFriend}
-            onUnblockLocalFriend={handleUnblockLocalFriend}
+            onUpdateGrade={handleUpdateGrade}
+            onToggleKeyboardPreference={handleToggleKeyboardPreference}
+            onToggleLightweightGalaxy={(next) =>
+              handleUpdateGalaxyPrefs({ lightweightGraphics: next })
+            }
+            onOpenTutorial={() => setShowWelcomeTutorial(true)}
+            onOpenInfoPage={(p) => setActiveInfoPage(p)}
             onRelaunchMission={(m) => {
               void handleRelaunchMission(m);
             }}
             onLaunchWrongQuestionsQuiz={handleLaunchWrongQuestionsQuiz}
-            onSyncNow={
-              firebaseUser ? () => flushCloudSync(firebaseUser.uid) : undefined
-            }
-            onRemoveOfflinePack={handleRemoveOfflinePack}
-            onOpenWelcomeTutorial={() => setShowWelcomeTutorial(true)}
-            onOpenSignIn={() => setShowAuthModal(true)}
-            onSignOut={handleSignOut}
-            onDeleteAccount={handleDeleteAccount}
-            onOpenAdminPanel={() => setShowAdminModal(true)}
-            onOpenInfoPage={(p) => setActiveInfoPage(p)}
             onResetProgress={handleResetProgress}
-          />
+            onSignOut={firebaseUser ? handleSignOut : undefined}
+          >
+            <Suspense fallback={<LazySectionFallback />}>
+              {spaceSubView === 'planning' && (
+                <PlanningPage
+                  state={state}
+                  isGuest={isGuest}
+                  onOpenConnectPrompt={() => setShowAuthModal(true)}
+                  onAddTask={handleAddPlannerTask}
+                  onToggleTask={handleTogglePlannerTask}
+                  onPostponeTask={handlePostponePlannerTask}
+                  onEditTask={handleEditPlannerTask}
+                  onDeleteTask={handleDeletePlannerTask}
+                  onAddExam={handleAddPlannerExam}
+                  onDeleteExam={handleDeletePlannerExam}
+                  onToggleReminder={handleTogglePlannerReminder}
+                  onLaunchActivity={handleLaunchPlanningActivity}
+                />
+              )}
+
+              {spaceSubView === 'friends' && (
+                <FriendsPage
+                  state={state}
+                  isGuest={isGuest}
+                  isCloudSignedIn={Boolean(firebaseUser)}
+                  currentUid={firebaseUser?.uid}
+                  cloudRequests={cloudRequests}
+                  cloudRooms={cloudRooms}
+                  cloudGroups={cloudGroups}
+                  incomingSharedGroups={sharedGroupsData.incoming}
+                  onRespondSharedGroup={handleRespondSharedFlashcardGroup}
+                  onLaunchSharedGroupCoopByShare={handleLaunchSharedGroupCoopByShare}
+                  onSendFriendInviteByCode={handleSendFriendInviteByCode}
+                  onRespondFriendRequest={handleRespondFriendRequest}
+                  onBlockLocalFriend={handleBlockFriend}
+                  onCreateGroup={handleCreateGroup}
+                  onJoinGroupByCode={handleJoinGroupByCode}
+                  onLaunchChallenge={handleLaunchChallenge}
+                  onCreateChallenge={handleCreateChallenge}
+                  onJoinRoomByCode={handleJoinRoomByCode}
+                  onOpenConnectPrompt={() => setShowAuthModal(true)}
+                />
+              )}
+
+              {spaceSubView === 'profile' && (
+                <ProfilePage
+                  state={state}
+                  isGuest={isGuest}
+                  firebaseUser={firebaseUser}
+                  cloudRequests={cloudRequests}
+                  isVerifiedAdmin={isVerifiedAdmin}
+                  isCloudSignedIn={Boolean(firebaseUser)}
+                  isSyncingCloud={isSyncingCloud}
+                  keyboardPreference={state.keyboardPreference}
+                  onToggleKeyboardPreference={handleToggleKeyboardPreference}
+                  lightweightGalaxy={Boolean(state.galaxyPrefs?.lightweightGraphics)}
+                  onToggleLightweightGalaxy={(next) =>
+                    handleUpdateGalaxyPrefs({ lightweightGraphics: next })
+                  }
+                  onUpdateGrade={handleUpdateGrade}
+                  onToggleSubject={handleToggleSubject}
+                  onToggleTheme={toggleTheme}
+                  onSaveProfileCustomization={handleSaveProfileCustomization}
+                  onUpdateNotificationPrefs={handleUpdateNotificationPrefs}
+                  onUnblockCloudFriend={handleUnblockCloudFriend}
+                  onUnblockLocalFriend={handleUnblockLocalFriend}
+                  onRelaunchMission={(m) => {
+                    void handleRelaunchMission(m);
+                  }}
+                  onLaunchWrongQuestionsQuiz={handleLaunchWrongQuestionsQuiz}
+                  onSyncNow={
+                    firebaseUser
+                      ? () => flushCloudSync(firebaseUser.uid)
+                      : undefined
+                  }
+                  onRemoveOfflinePack={handleRemoveOfflinePack}
+                  onOpenWelcomeTutorial={() => setShowWelcomeTutorial(true)}
+                  onOpenSignIn={() => setShowAuthModal(true)}
+                  onSignOut={handleSignOut}
+                  onDeleteAccount={handleDeleteAccount}
+                  onOpenAdminPanel={() => setShowAdminModal(true)}
+                  onOpenInfoPage={(p) => setActiveInfoPage(p)}
+                  onResetProgress={handleResetProgress}
+                />
+              )}
+            </Suspense>
+          </MySpacePage>
         )}
       </main>
 
-      {/* Mobile Bottom Dock — Direct Accueil / Quiz / Flashcards / Galaxie / Profil + "Plus" Drawer for Mes cours / Planning / Amis */}
+      {/* Mobile Bottom Dock — 4 Clean Primary Destinations */}
       <nav
         aria-label="Navigation mobile"
-        className="print:hidden lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-[#0B0D24]/95 backdrop-blur-md border-t border-slate-200 dark:border-[#23275C]"
+        className="print:hidden lg:hidden fixed bottom-0 inset-x-0 z-30 pb-safe bg-white/95 dark:bg-[#0B0D24]/95 backdrop-blur-md border-t border-slate-200 dark:border-[#23275C]"
       >
-        <div className="px-1.5 py-1.5 grid grid-cols-6 gap-1">
-          {(
-            [
-              { id: 'home', label: 'Accueil', icon: <Home className="w-4 h-4" /> },
-              { id: 'quiz', label: 'Quiz', icon: <Brain className="w-4 h-4" /> },
-              { id: 'flashcards', label: 'Flashcards', icon: <Layers className="w-4 h-4" /> },
-              { id: 'galaxy', label: 'Galaxie', icon: <Compass className="w-4 h-4" /> },
-              { id: 'profile', label: 'Profil', icon: <User className="w-4 h-4" /> },
-            ] as const
-          ).map((item) => {
+        <div className="px-2 pt-1.5 grid grid-cols-4 gap-1.5">
+          {navItems.map((item) => {
             const isActive = activeTab === item.id;
             return (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => navigateTo(item.id)}
-                className={`flex flex-col items-center justify-center gap-0.5 py-2 px-0.5 rounded-xl text-[10px] sm:text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap min-w-0 ${
+                onClick={() => navigateToMain(item.id)}
+                className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-xl text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap min-w-0 ${
                   isActive
                     ? 'bg-amber-400 text-slate-950 border-2 border-slate-950 shadow-[0_2px_0_#09091a]'
                     : 'text-slate-600 dark:text-slate-300'
@@ -2134,64 +2506,7 @@ export function App() {
               </button>
             );
           })}
-
-          <button
-            type="button"
-            onClick={() => setShowMobileMore((p) => !p)}
-            className={`flex flex-col items-center justify-center gap-0.5 py-2 px-0.5 rounded-xl text-[10px] sm:text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap min-w-0 ${
-              showMobileMore ||
-              activeTab === 'courses' ||
-              activeTab === 'planning' ||
-              activeTab === 'friends'
-                ? 'bg-amber-400 text-slate-950 border-2 border-slate-950 shadow-[0_2px_0_#09091a]'
-                : 'text-slate-600 dark:text-slate-300'
-            }`}
-          >
-            {showMobileMore ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
-            <span className="truncate max-w-full">Plus</span>
-          </button>
         </div>
-
-        {showMobileMore && (
-          <div className="px-3 pb-3 pt-2 grid grid-cols-3 gap-2 border-t border-slate-200 dark:border-[#23275C] bg-white dark:bg-[#0D0F2B]">
-            <button
-              type="button"
-              onClick={() => navigateTo('courses')}
-              className={`flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-bold cursor-pointer ${
-                activeTab === 'courses'
-                  ? 'bg-amber-400 text-slate-950 border-2 border-slate-950'
-                  : 'bg-slate-100 dark:bg-[#171A46] text-slate-900 dark:text-white'
-              }`}
-            >
-              <BookOpen className="w-4 h-4 text-violet-500 shrink-0" />
-              <span className="truncate">Mes cours</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => navigateTo('planning')}
-              className={`flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-bold cursor-pointer ${
-                activeTab === 'planning'
-                  ? 'bg-amber-400 text-slate-950 border-2 border-slate-950'
-                  : 'bg-slate-100 dark:bg-[#171A46] text-slate-900 dark:text-white'
-              }`}
-            >
-              <Calendar className="w-4 h-4 text-indigo-400 shrink-0" />
-              <span className="truncate">Planning</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => navigateTo('friends')}
-              className={`flex items-center justify-center gap-1.5 py-2.5 px-2 rounded-xl text-xs font-bold cursor-pointer ${
-                activeTab === 'friends'
-                  ? 'bg-amber-400 text-slate-950 border-2 border-slate-950'
-                  : 'bg-slate-100 dark:bg-[#171A46] text-slate-900 dark:text-white'
-              }`}
-            >
-              <Users className="w-4 h-4 text-amber-500 shrink-0" />
-              <span className="truncate">Amis</span>
-            </button>
-          </div>
-        )}
       </nav>
 
       <OfflineIndicator
@@ -2200,24 +2515,27 @@ export function App() {
 
       {/* Modals */}
       {showGlobalSearch && (
-        <GlobalSearchModal
-          state={state}
-          acceptedFriends={acceptedCloudFriends}
-          onClose={() => setShowGlobalSearch(false)}
-          onNavigateTab={(tab) => navigateTo(tab)}
-          onOpenGalaxyChapter={handleOpenChapter}
-          onOpenGalaxySubject={(subjId) => handleOpenGalaxy(subjId, false)}
-          onOpenGalaxyShop={() => handleOpenGalaxy(undefined, true)}
-          onLaunchSubjectQuiz={(subjId, chTitle) => {
-            void handleStartSubjectMission(subjId, undefined, chTitle);
-          }}
-          onOpenFlashcardsForGroup={(group) => {
-            setFlashcardSubjectFilter(group.subjectId ?? 'all');
-            setFlashcardChapterFilter(group.name);
-            setActiveTab('flashcards');
-          }}
-          onLaunchWrongQuestionsQuiz={handleLaunchWrongQuestionsQuiz}
-        />
+        <Suspense fallback={null}>
+          <GlobalSearchModal
+            state={state}
+            acceptedFriends={acceptedCloudFriends}
+            onClose={() => setShowGlobalSearch(false)}
+            onNavigateTab={navigateLegacyTab}
+            onOpenGalaxyChapter={handleOpenChapter}
+            onOpenGalaxySubject={(subjId) => handleOpenGalaxy(subjId, false)}
+            onOpenGalaxyShop={() => handleOpenGalaxy(undefined, true)}
+            onLaunchSubjectQuiz={(subjId, chTitle) => {
+              void handleStartSubjectMission(subjId, undefined, chTitle);
+            }}
+            onOpenFlashcardsForGroup={(group) => {
+              setFlashcardSubjectFilter(group.subjectId ?? 'all');
+              setFlashcardChapterFilter(group.name);
+              setActiveTab('revise');
+              setReviseSubView('flashcards');
+            }}
+            onLaunchWrongQuestionsQuiz={handleLaunchWrongQuestionsQuiz}
+          />
+        </Suspense>
       )}
 
       {showWelcomeTutorial && (
@@ -2230,6 +2548,8 @@ export function App() {
       {activeQuiz && (
         <QuizSessionModal
           quiz={activeQuiz}
+          keyboardPreference={state.keyboardPreference}
+          onToggleKeyboardPreference={handleToggleKeyboardPreference}
           onClose={() => setActiveQuiz(null)}
           onReportQuestion={(q) => {
             setReportedQuestionId(q.id);
@@ -2250,7 +2570,11 @@ export function App() {
         <AuthModal
           state={state}
           firebaseUser={firebaseUser}
-          onClose={() => setShowAuthModal(false)}
+          initialError={authRedirectError}
+          onClose={() => {
+            setShowAuthModal(false);
+            setAuthRedirectError(null);
+          }}
           onSaveProfile={handleSaveProfile}
           onSignOut={handleSignOut}
           onDeleteAccount={handleDeleteAccount}
@@ -2258,15 +2582,17 @@ export function App() {
       )}
 
       {showAdminModal && isVerifiedAdmin && firebaseUser && (
-        <AdminPanelModal
-          adminUid={firebaseUser.uid}
-          adminEmail={firebaseUser.email || ADMIN_EMAIL}
-          onQuestionsChanged={async () => {
-            const customQs = await fetchPublishedCustomQuestions();
-            setCustomQuestionsCache(customQs);
-          }}
-          onClose={() => setShowAdminModal(false)}
-        />
+        <Suspense fallback={null}>
+          <AdminPanelModal
+            adminUid={firebaseUser.uid}
+            adminEmail={firebaseUser.email || ADMIN_EMAIL}
+            onQuestionsChanged={async () => {
+              const customQs = await fetchPublishedCustomQuestions();
+              setCustomQuestionsCache(customQs);
+            }}
+            onClose={() => setShowAdminModal(false)}
+          />
+        </Suspense>
       )}
 
       {showCustomizeModal && (

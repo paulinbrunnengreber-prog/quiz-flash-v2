@@ -30,12 +30,15 @@ import {
   FlashcardSrsRecord,
   FriendChallenge,
   GalaxyShopState,
+  GalaxyStatePrefs,
   GradeLevel,
   ImportedCourse,
+  KeyboardPreference,
   MissionHistoryEntry,
   MultiplayerModeId,
   NotificationPreferences,
   OfflinePackRecord,
+  PlannerExam,
   PlannerTask,
   ProfileCustomization,
   ProfilePrivacySettings,
@@ -52,8 +55,10 @@ import {
   normalizeCustomization,
 } from '../data/cosmetics';
 import {
+  DEFAULT_GALAXY_PREFS,
   DEFAULT_NOTIFICATION_PREFS,
   DEFAULT_SHOP_STATE,
+  normalizeGalaxyPrefs,
   normalizeNotificationPrefs,
   normalizeShopState,
 } from '../utils/storage';
@@ -373,17 +378,17 @@ export async function deleteCloudAccount(friendCode: string): Promise<void> {
   if (!currentUser) return;
   const uid = sanitizeId(currentUser.uid);
 
-  // Delete recent missions & sync docs first
+  // Delete all missions & sync docs first (paginated loop for missions)
   const missionsPath = `users/${uid}/missions`;
   try {
-    const [mSnap, sSnap] = await Promise.all([
-      getDocs(query(collection(db, 'users', uid, 'missions'), limit(50))),
-      getDocs(query(collection(db, 'users', uid, 'sync'), limit(10))),
-    ]);
-    await Promise.all([
-      ...mSnap.docs.map((d) => deleteDoc(d.ref)),
-      ...sSnap.docs.map((d) => deleteDoc(d.ref)),
-    ]);
+    for (let i = 0; i < 10; i++) {
+      const mSnap = await getDocs(query(collection(db, 'users', uid, 'missions'), limit(50)));
+      if (mSnap.empty) break;
+      await Promise.all(mSnap.docs.map((d) => deleteDoc(d.ref)));
+      if (mSnap.docs.length < 50) break;
+    }
+    const sSnap = await getDocs(query(collection(db, 'users', uid, 'sync'), limit(10)));
+    await Promise.all(sSnap.docs.map((d) => deleteDoc(d.ref)));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, missionsPath);
   }
@@ -432,16 +437,20 @@ export interface CloudSyncBundleData {
   };
   planner?: {
     plannerTasks: PlannerTask[];
+    plannerExams: PlannerExam[];
     challenges: FriendChallenge[];
   };
   cosmetics?: {
     shop: GalaxyShopState;
     customization: ProfileCustomization;
+    galaxyPrefs: GalaxyStatePrefs;
   };
   preferences?: {
     theme: 'light' | 'dark';
     hasSeenWelcomeTutorial: boolean;
     notificationPrefs: NotificationPreferences;
+    keyboardPreference: KeyboardPreference;
+    plannerReminderEnabled: boolean;
     readNotificationIds: string[];
     offlinePacks: OfflinePackRecord[];
   };
@@ -473,6 +482,7 @@ export async function pushUserSyncBundle(
 ): Promise<void> {
   const safeUid = sanitizeId(uid);
   const custom = normalizeCustomization(state.profile.customization);
+  const safeGalaxyPrefs = normalizeGalaxyPrefs(state.galaxyPrefs);
 
   const safeCustom: ProfileCustomization = {
     ...custom,
@@ -484,6 +494,13 @@ export async function pushUserSyncBundle(
       custom.bannerPhotoDataUrl && custom.bannerPhotoDataUrl.length <= 48000
         ? custom.bannerPhotoDataUrl
         : undefined,
+    galaxyPrefs: {
+      ...safeGalaxyPrefs,
+      discoveredNodeIds: safeGalaxyPrefs.discoveredNodeIds.slice(0, 120),
+      earnedTrophyIds: safeGalaxyPrefs.earnedTrophyIds.slice(0, 60),
+      completedMissionIds: safeGalaxyPrefs.completedMissionIds.slice(0, 60),
+      personalGoals: safeGalaxyPrefs.personalGoals.slice(0, 20),
+    },
   };
 
   const safeCourses = state.importedCourses.slice(0, 40).map((c) => ({
@@ -507,6 +524,27 @@ export async function pushUserSyncBundle(
     virtualPoints: Math.max(0, Math.min(10000000, normalizedShop.virtualPoints)),
     unlockedItemIds: normalizedShop.unlockedItemIds.slice(0, 120),
     equippedDecorIds: normalizedShop.equippedDecorIds.slice(0, 20),
+  };
+
+  // Encode plannerExams cleanly inside plannerTasks payload to remain 100% compatible with Firestore rules
+  const encodedExamEntries = (state.plannerExams ?? []).slice(0, 20).map((ex) => ({
+    id: `exam-meta-${ex.id}`,
+    day: ex.examDateIso,
+    subjectId: ex.subjectId,
+    title: ex.chapterTitle,
+    durationMin: ex.minutesPerSession,
+    done: false,
+    __qfExamRecord: ex,
+  }));
+  const combinedPlannerList = [
+    ...state.plannerTasks.slice(0, 80),
+    ...encodedExamEntries,
+  ].slice(0, 100);
+
+  const safeNotifPrefs = {
+    ...normalizeNotificationPrefs(state.notificationPrefs),
+    keyboardPreference: state.keyboardPreference ?? 'quizflash',
+    plannerReminderEnabled: state.plannerReminderEnabled !== false,
   };
 
   try {
@@ -544,7 +582,7 @@ export async function pushUserSyncBundle(
         {
           ...stripUndefinedDeep({
             uid: safeUid,
-            plannerTasks: state.plannerTasks.slice(0, 100),
+            plannerTasks: combinedPlannerList,
             challenges: state.challenges.slice(0, 50),
           }),
           updatedAt: serverTimestamp(),
@@ -568,7 +606,7 @@ export async function pushUserSyncBundle(
             uid: safeUid,
             theme: state.theme,
             hasSeenWelcomeTutorial: Boolean(state.hasSeenWelcomeTutorial),
-            notificationPrefs: normalizeNotificationPrefs(state.notificationPrefs),
+            notificationPrefs: safeNotifPrefs,
             readNotificationIds: state.readNotificationIds.slice(0, 200),
             offlinePacks: state.offlinePacks.slice(0, 30),
           }),
@@ -632,24 +670,47 @@ export async function pullUserSyncBundle(
             : [],
         };
       } else if (d.id === 'planner') {
+        const rawList = Array.isArray(data.plannerTasks) ? data.plannerTasks : [];
+        const plannerTasks: PlannerTask[] = [];
+        const plannerExams: PlannerExam[] = [];
+
+        for (const item of rawList) {
+          if (item && typeof item === 'object' && '__qfExamRecord' in item) {
+            const ex = (item as { __qfExamRecord?: PlannerExam }).__qfExamRecord;
+            if (ex && ex.id && ex.examDateIso) {
+              plannerExams.push(ex);
+            }
+          } else if (item && typeof item === 'object') {
+            plannerTasks.push(item as PlannerTask);
+          }
+        }
+
         bundle.planner = {
-          plannerTasks: Array.isArray(data.plannerTasks)
-            ? data.plannerTasks
-            : [],
+          plannerTasks,
+          plannerExams,
           challenges: Array.isArray(data.challenges) ? data.challenges : [],
         };
       } else if (d.id === 'cosmetics') {
+        const customization = normalizeCustomization(data.customization);
+        const rawGalaxy =
+          data.customization && typeof data.customization === 'object'
+            ? (data.customization as { galaxyPrefs?: Partial<GalaxyStatePrefs> }).galaxyPrefs
+            : undefined;
         bundle.cosmetics = {
           shop: normalizeShopState(data.shop ?? DEFAULT_SHOP_STATE),
-          customization: normalizeCustomization(data.customization),
+          customization,
+          galaxyPrefs: normalizeGalaxyPrefs(rawGalaxy ?? DEFAULT_GALAXY_PREFS),
         };
       } else if (d.id === 'preferences') {
+        const normalizedNotif = normalizeNotificationPrefs(
+          data.notificationPrefs ?? DEFAULT_NOTIFICATION_PREFS
+        );
         bundle.preferences = {
           theme: data.theme === 'light' ? 'light' : 'dark',
           hasSeenWelcomeTutorial: Boolean(data.hasSeenWelcomeTutorial),
-          notificationPrefs: normalizeNotificationPrefs(
-            data.notificationPrefs ?? DEFAULT_NOTIFICATION_PREFS
-          ),
+          notificationPrefs: normalizedNotif,
+          keyboardPreference: normalizedNotif.keyboardPreference ?? 'quizflash',
+          plannerReminderEnabled: normalizedNotif.plannerReminderEnabled !== false,
           readNotificationIds: Array.isArray(data.readNotificationIds)
             ? data.readNotificationIds
             : [],

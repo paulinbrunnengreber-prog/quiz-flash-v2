@@ -27,6 +27,7 @@ import { loadSecureImageFromFile, renderCroppedImage } from '../utils/imageSecur
 import { PlanetIcon } from './PlanetIcons';
 import { GalaxySelect, GalaxySelectOption } from './GalaxySelect';
 import { ActiveQuizConfig } from './QuizSessionModal';
+import { GuestNoticeCard } from './GuestNoticeCard';
 
 export type CoursesSubTab = 'courses' | 'errors' | 'stats';
 
@@ -36,6 +37,8 @@ export type CourseTargetGroup =
 
 interface CoursesPageProps {
   state: AppState;
+  isGuest?: boolean;
+  onOpenConnectPrompt?: () => void;
   activeSubTab: CoursesSubTab;
   onChangeSubTab: (tab: CoursesSubTab) => void;
   onImportCourse: (
@@ -246,6 +249,8 @@ function buildQuizQuestionsFromCourse(course: ImportedCourse): QuizQuestion[] {
 
 export const CoursesPage: React.FC<CoursesPageProps> = ({
   state,
+  isGuest = false,
+  onOpenConnectPrompt,
   activeSubTab,
   onChangeSubTab,
   onImportCourse,
@@ -370,6 +375,10 @@ export const CoursesPage: React.FC<CoursesPageProps> = ({
 
   const handleCourseSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isGuest) {
+      onOpenConnectPrompt?.();
+      return;
+    }
     if (!courseTitle.trim() || !courseText.trim()) return;
 
     const existingValid = state.flashcardGroups.some(
@@ -469,6 +478,13 @@ export const CoursesPage: React.FC<CoursesPageProps> = ({
 
       {/* COURS, IMPORT PDF/WORD/TEXTE & SCAN APPAREIL PHOTO */}
       {activeSubTab === 'courses' && (
+        isGuest ? (
+          <GuestNoticeCard
+            title="Mes cours réservés aux comptes connectés"
+            description="Connecte-toi gratuitement pour importer tes fiches PDF, Word ou photos et les transformer en flashcards et quiz synchronisés."
+            onConnect={onOpenConnectPrompt}
+          />
+        ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
           <form
             onSubmit={handleCourseSubmit}
@@ -778,6 +794,7 @@ export const CoursesPage: React.FC<CoursesPageProps> = ({
             )}
           </div>
         </div>
+        )
       )}
 
       {/* RÉVISION DES ERREURS */}

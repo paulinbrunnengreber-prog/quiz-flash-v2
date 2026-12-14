@@ -1,7 +1,9 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  Copy,
+  ExternalLink,
   Eye,
   EyeOff,
   KeyRound,
@@ -9,6 +11,7 @@ import {
   Mail,
   Settings2,
   ShieldCheck,
+  Smartphone,
   Trash2,
   User,
   X,
@@ -19,12 +22,21 @@ import {
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   updatePassword,
   updateProfile,
   User as FirebaseUser,
 } from 'firebase/auth';
-import { auth, googleProvider } from '../firebase';
+import {
+  auth,
+  authPersistenceReady,
+  detectInAppBrowser,
+  googleProvider,
+  isMobileBrowser,
+  isRunningInIframe,
+  isSafariMobile,
+} from '../firebase';
 import { AppState, GradeLevel, SubjectId } from '../types';
 import { PLANET_SUBJECTS } from '../data/curriculum';
 import { ALL_GRADES, GRADE_LABELS } from '../utils/storage';
@@ -34,6 +46,7 @@ import { GalaxySelect } from './GalaxySelect';
 interface AuthModalProps {
   state: AppState;
   firebaseUser: FirebaseUser | null;
+  initialError?: string | null;
   onClose: () => void;
   onSaveProfile: (name: string, grade: GradeLevel, parentalConsent: boolean) => void;
   onSignOut: () => void;
@@ -42,7 +55,7 @@ interface AuthModalProps {
 
 type AuthTab = 'signin' | 'signup' | 'reset';
 
-function mapAuthError(err: unknown): string {
+export function mapAuthError(err: unknown): string {
   const code = (err as { code?: string })?.code ?? '';
   switch (code) {
     case 'auth/invalid-credential':
@@ -50,31 +63,47 @@ function mapAuthError(err: unknown): string {
     case 'auth/user-not-found':
       return 'E-mail ou mot de passe incorrect.';
     case 'auth/email-already-in-use':
-      return 'Un compte existe déjà avec cet e-mail.';
+      return 'Un compte existe déjà avec cet e-mail. Essaie de te connecter ou réinitialise ton mot de passe.';
     case 'auth/weak-password':
       return 'Le mot de passe doit contenir au moins 6 caractères.';
     case 'auth/invalid-email':
       return 'Adresse e-mail invalide.';
     case 'auth/popup-closed-by-user':
-      return 'Fenêtre de connexion Google fermée avant la fin.';
+      return 'La fenêtre de connexion Google a été fermée avant la fin.';
+    case 'auth/cancelled-popup-request':
+      return 'Une autre tentative de connexion est déjà en cours.';
     case 'auth/popup-blocked':
-      return 'La fenêtre de connexion Google a été bloquée par le navigateur. Autorise les pop-ups pour ce site puis réessaie.';
+      return 'La fenêtre Google a été bloquée par ton navigateur. Autorise les pop-ups ou utilise le bouton « Connexion Google par redirection ».';
+    case 'auth/operation-not-supported-in-this-environment':
+    case 'auth/web-storage-unsupported':
+      return 'Ce navigateur bloque le stockage sécurisé requis pour Google. Ouvre le site directement dans Safari ou Chrome (hors navigation privée stricte).';
+    case 'auth/network-request-failed':
+      return 'Connexion réseau impossible. Vérifie ta connexion Wi-Fi / 4G puis réessaie.';
+    case 'auth/too-many-requests':
+      return 'Trop de tentatives rapprochées. Patiente quelques minutes puis réessaie.';
+    case 'auth/account-exists-with-different-credential':
+      return 'Un compte existe déjà avec cette adresse e-mail via une autre méthode de connexion.';
+    case 'auth/user-disabled':
+      return 'Ce compte a été désactivé.';
     case 'auth/unauthorized-domain': {
       const host = typeof window !== 'undefined' ? window.location.hostname : '';
-      return `Ce domaine${host ? ` (${host})` : ''} n’est pas autorisé dans Firebase Authentication. Ajoute-le dans Firebase Console → Authentication → Settings → Authorized domains.`;
+      return `Ce domaine${host ? ` (${host})` : ''} n’est pas encore autorisé dans Firebase Authentication (Console Firebase → Authentication → Paramètres → Domaines autorisés).`;
     }
     case 'auth/operation-not-allowed':
-      return 'La connexion par e-mail/mot de passe doit être activée dans la console Firebase (Authentication → Sign-in method). Tu peux utiliser Google en un clic dès maintenant.';
+      return 'Cette méthode de connexion doit être activée dans Firebase Console (Authentication → Méthodes de connexion).';
     case 'auth/requires-recent-login':
-      return 'Pour supprimer ton compte en toute sécurité, reconnecte-toi puis réessaie.';
+      return 'Pour cette action sensible, déconnecte-toi puis reconnecte-toi avant de réessayer.';
     default:
-      return err instanceof Error ? err.message : 'Une erreur de connexion est survenue.';
+      return err instanceof Error && err.message
+        ? err.message
+        : 'Une erreur de connexion est survenue.';
   }
 }
 
 export const AuthModal: React.FC<AuthModalProps> = ({
   state,
   firebaseUser,
+  initialError = null,
   onClose,
   onSaveProfile,
   onSignOut,
@@ -87,7 +116,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
-  // Password reset / update when signed in
   const [showChangePassword, setShowChangePassword] = useState(false);
   const [newPassword, setNewPassword] = useState('');
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
@@ -103,19 +131,63 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   );
 
   const [loading, setLoading] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(initialError);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
 
-  const handleGoogleSignIn = async () => {
+  const inAppInfo = useMemo(() => detectInAppBrowser(), []);
+  const isMobile = useMemo(() => isMobileBrowser(), []);
+  const safariMobile = useMemo(() => isSafariMobile(), []);
+  const inIframe = useMemo(() => isRunningInIframe(), []);
+
+  const handleCopyCurrentUrl = () => {
+    if (typeof window === 'undefined') return;
+    navigator.clipboard?.writeText(window.location.href).catch(() => {});
+    setCopiedLink(true);
+    window.setTimeout(() => setCopiedLink(false), 2400);
+  };
+
+  const handleGoogleSignIn = async (forceRedirect = false) => {
     setErrorMsg(null);
     setInfoMsg(null);
+
+    if (inAppInfo.isInApp) {
+      setErrorMsg(
+        `Google bloque la connexion depuis le navigateur intégré de ${inAppInfo.appName || 'cette application'}. Ouvre QuizFlash dans Safari ou Chrome (menu ⋯ → « Ouvrir dans le navigateur »), ou connecte-toi par e-mail ci-dessous.`
+      );
+      return;
+    }
+
     setLoading(true);
     try {
+      await authPersistenceReady;
+      if (forceRedirect && !inIframe) {
+        await signInWithRedirect(auth, googleProvider);
+        return;
+      }
+
       await signInWithPopup(auth, googleProvider);
       onClose();
     } catch (err) {
-      setErrorMsg(mapAuthError(err));
+      const code = (err as { code?: string })?.code ?? '';
+      const shouldFallbackRedirect =
+        !inIframe &&
+        (code === 'auth/popup-blocked' ||
+          code === 'auth/operation-not-supported-in-this-environment' ||
+          (safariMobile && code === 'auth/popup-closed-by-user'));
+
+      if (shouldFallbackRedirect) {
+        try {
+          setInfoMsg('Redirection vers Google en cours...');
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirectErr) {
+          setErrorMsg(mapAuthError(redirectErr));
+        }
+      } else {
+        setErrorMsg(mapAuthError(err));
+      }
     } finally {
       setLoading(false);
     }
@@ -125,12 +197,27 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     e.preventDefault();
     setErrorMsg(null);
     setInfoMsg(null);
+
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail) {
+      setErrorMsg('Saisis une adresse e-mail valide.');
+      return;
+    }
+
     setLoading(true);
     try {
+      await authPersistenceReady;
       if (authTab === 'reset') {
-        await sendPasswordResetEmail(auth, email.trim());
-        setInfoMsg('E-mail de réinitialisation envoyé ! Vérifie ta boîte de réception.');
+        await sendPasswordResetEmail(auth, trimmedEmail);
+        setInfoMsg(
+          'E-mail de réinitialisation envoyé ! Vérifie ta boîte de réception et tes courriers indésirables.'
+        );
       } else if (authTab === 'signup') {
+        if (password.length < 6) {
+          setErrorMsg('Le mot de passe doit contenir au moins 6 caractères.');
+          setLoading(false);
+          return;
+        }
         if (password !== confirmPassword) {
           setErrorMsg('Les deux mots de passe ne correspondent pas.');
           setLoading(false);
@@ -143,15 +230,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           setLoading(false);
           return;
         }
-        const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+        const cred = await createUserWithEmailAndPassword(auth, trimmedEmail, password);
         const cleanName = name.trim() || 'Explorateur';
-        await updateProfile(cred.user, { displayName: cleanName });
+        await updateProfile(cred.user, { displayName: cleanName }).catch(() => {});
         await sendEmailVerification(cred.user).catch(() => {});
         onSaveProfile(cleanName, grade, parentalConsent);
         setInfoMsg('Compte créé ! Un e-mail de vérification a été envoyé.');
         onClose();
       } else {
-        await signInWithEmailAndPassword(auth, email.trim(), password);
+        await signInWithEmailAndPassword(auth, trimmedEmail, password);
         onClose();
       }
     } catch (err) {
@@ -216,6 +303,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       }
       onSignOut();
       onClose();
+    } catch (err) {
+      setErrorMsg(mapAuthError(err));
     } finally {
       setLoading(false);
     }
@@ -235,9 +324,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm">
-      <div className="w-full max-w-md rounded-2xl bg-white dark:bg-[#13153A] border-2 border-slate-950 dark:border-[#3D4396] p-6 space-y-5 shadow-2xl max-h-[92vh] overflow-y-auto">
-        <div className="flex items-center justify-between">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/75 backdrop-blur-sm"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Connexion et gestion du compte QuizFlash"
+    >
+      <div className="w-full max-w-md rounded-2xl bg-white dark:bg-[#13153A] border-2 border-slate-950 dark:border-[#3D4396] p-5 sm:p-6 space-y-4 shadow-2xl max-h-[92dvh] overflow-y-auto">
+        <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
             <User className="w-5 h-5 text-amber-500" />
             <h2 className="text-lg font-extrabold text-slate-900 dark:text-white">
@@ -248,7 +342,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Fermer"
-            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+            className="touch-target rounded-xl text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white flex items-center justify-center cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
@@ -283,7 +377,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   <button
                     type="button"
                     onClick={handleResendVerification}
-                    className="underline font-bold cursor-pointer"
+                    className="underline font-bold cursor-pointer min-h-[36px]"
                   >
                     Renvoyer le lien
                   </button>
@@ -302,7 +396,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="Ex: Paulin"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0D0F2B] border border-slate-300 dark:border-[#2F3478] text-sm text-slate-900 dark:text-white"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0D0F2B] border border-slate-300 dark:border-[#2F3478] text-sm text-slate-900 dark:text-white min-h-[44px]"
                 />
               </div>
 
@@ -322,7 +416,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   type="checkbox"
                   checked={parentalConsent}
                   onChange={(e) => setParentalConsent(e.target.checked)}
-                  className="mt-0.5 accent-amber-400"
+                  className="mt-0.5 accent-amber-400 w-4 h-4"
                 />
                 <span>
                   <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 inline mr-1" />
@@ -333,13 +427,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               <button
                 type="submit"
                 disabled={loading}
-                className="pop-btn w-full py-2.5 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm border-2 border-slate-950 shadow-[0_3px_0_#09091a] cursor-pointer"
+                className="pop-btn w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm border-2 border-slate-950 shadow-[0_3px_0_#09091a] cursor-pointer"
               >
                 Enregistrer les modifications
               </button>
             </form>
 
-            {/* Change Password Section with Eye Toggles */}
             {firebaseUser.providerData.some((p) => p.providerId === 'password') && (
               <div className="pt-2 border-t border-slate-200 dark:border-[#282D6B] space-y-2.5">
                 <button
@@ -349,7 +442,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     setShowNewPassword(false);
                     setShowConfirmNewPassword(false);
                   }}
-                  className="text-xs font-bold text-indigo-600 dark:text-amber-300 hover:underline cursor-pointer flex items-center gap-1.5"
+                  className="min-h-[40px] text-xs font-bold text-indigo-600 dark:text-amber-300 hover:underline cursor-pointer flex items-center gap-1.5"
                 >
                   <KeyRound className="w-3.5 h-3.5" />
                   <span>
@@ -360,7 +453,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 </button>
 
                 {showChangePassword && (
-                  <form onSubmit={handleUpdatePasswordSubmit} className="space-y-2.5 p-3 rounded-xl bg-slate-50 dark:bg-[#0E102C] border border-slate-200 dark:border-[#292E6B]">
+                  <form
+                    onSubmit={handleUpdatePasswordSubmit}
+                    className="space-y-2.5 p-3 rounded-xl bg-slate-50 dark:bg-[#0E102C] border border-slate-200 dark:border-[#292E6B]"
+                  >
                     <div>
                       <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
                         Nouveau mot de passe
@@ -374,7 +470,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                           value={newPassword}
                           onChange={(e) => setNewPassword(e.target.value)}
                           placeholder="6 caractères minimum"
-                          className="w-full pl-9 pr-11 py-2 rounded-xl bg-white dark:bg-[#13153A] border border-slate-300 dark:border-[#2F3478] text-sm"
+                          className="w-full pl-9 pr-12 py-2.5 rounded-xl bg-white dark:bg-[#13153A] border border-slate-300 dark:border-[#2F3478] text-sm min-h-[44px]"
                         />
                         <button
                           type="button"
@@ -384,7 +480,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                               ? 'Masquer le nouveau mot de passe'
                               : 'Afficher le nouveau mot de passe'
                           }
-                          className="absolute right-1 top-1/2 -translate-y-1/2 w-9 h-9 rounded-lg flex items-center justify-center text-slate-500 hover:text-slate-900 dark:text-slate-300 dark:hover:text-amber-300 cursor-pointer"
+                          className="absolute right-1 top-1/2 -translate-y-1/2 w-10 h-10 rounded-lg flex items-center justify-center text-slate-500 hover:text-slate-900 dark:text-slate-300 dark:hover:text-amber-300 cursor-pointer"
                         >
                           {showNewPassword ? (
                             <EyeOff className="w-4 h-4" />
@@ -408,7 +504,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                           value={confirmNewPassword}
                           onChange={(e) => setConfirmNewPassword(e.target.value)}
                           placeholder="Retape ton nouveau mot de passe"
-                          className="w-full pl-9 pr-11 py-2 rounded-xl bg-white dark:bg-[#13153A] border border-slate-300 dark:border-[#2F3478] text-sm"
+                          className="w-full pl-9 pr-12 py-2.5 rounded-xl bg-white dark:bg-[#13153A] border border-slate-300 dark:border-[#2F3478] text-sm min-h-[44px]"
                         />
                         <button
                           type="button"
@@ -418,7 +514,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                               ? 'Masquer la confirmation du nouveau mot de passe'
                               : 'Afficher la confirmation du nouveau mot de passe'
                           }
-                          className="absolute right-1 top-1/2 -translate-y-1/2 w-9 h-9 rounded-lg flex items-center justify-center text-slate-500 hover:text-slate-900 dark:text-slate-300 dark:hover:text-amber-300 cursor-pointer"
+                          className="absolute right-1 top-1/2 -translate-y-1/2 w-10 h-10 rounded-lg flex items-center justify-center text-slate-500 hover:text-slate-900 dark:text-slate-300 dark:hover:text-amber-300 cursor-pointer"
                         >
                           {showConfirmNewPassword ? (
                             <EyeOff className="w-4 h-4" />
@@ -432,7 +528,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     <button
                       type="submit"
                       disabled={loading}
-                      className="pop-btn w-full py-2 px-3 rounded-xl bg-violet-500 hover:bg-violet-400 text-white text-xs font-bold border-2 border-slate-950 cursor-pointer"
+                      className="pop-btn w-full min-h-[44px] py-2 px-3 rounded-xl bg-violet-500 hover:bg-violet-400 text-white text-xs font-bold border-2 border-slate-950 cursor-pointer"
                     >
                       Enregistrer le mot de passe
                     </button>
@@ -446,7 +542,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 type="button"
                 onClick={handleSignOutClick}
                 disabled={loading}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#191C4A] text-xs font-bold text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-[#32377A] cursor-pointer"
+                className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-[#191C4A] text-xs font-bold text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-[#32377A] cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5" />
                 <span>Se déconnecter</span>
@@ -456,7 +552,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setConfirmDelete(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 min-h-[44px] px-3 py-2 rounded-xl text-xs font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 cursor-pointer"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   <span>Supprimer mon compte</span>
@@ -467,14 +563,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     type="button"
                     onClick={handleDeleteConfirm}
                     disabled={loading}
-                    className="px-3 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-bold cursor-pointer"
+                    className="min-h-[40px] px-3 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-bold cursor-pointer"
                   >
                     Confirmer la suppression
                   </button>
                   <button
                     type="button"
                     onClick={() => setConfirmDelete(false)}
-                    className="px-2 py-1.5 text-xs text-slate-500 cursor-pointer"
+                    className="min-h-[40px] px-2.5 py-1.5 text-xs text-slate-500 cursor-pointer"
                   >
                     Annuler
                   </button>
@@ -484,18 +580,58 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           </div>
         ) : (
           <div className="space-y-4">
+            {inAppInfo.isInApp && (
+              <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border-2 border-amber-400 text-xs text-amber-950 dark:text-amber-100 space-y-2">
+                <p className="font-extrabold flex items-center gap-1.5">
+                  <Smartphone className="w-4 h-4 text-amber-600 dark:text-amber-300 shrink-0" />
+                  <span>
+                    Navigateur intégré détecté ({inAppInfo.appName})
+                  </span>
+                </p>
+                <p className="leading-snug">
+                  Google bloque la connexion OAuth dans les navigateurs intégrés des réseaux sociaux. Appuie sur <strong>⋯</strong> puis choisis <strong>« Ouvrir dans Safari »</strong> ou <strong>« Ouvrir dans Chrome »</strong>, ou connecte-toi par e-mail juste en dessous.
+                </p>
+                <button
+                  type="button"
+                  onClick={handleCopyCurrentUrl}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-amber-400 text-slate-950 font-bold border border-slate-950 cursor-pointer min-h-[38px]"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>{copiedLink ? 'Lien copié !' : 'Copier le lien pour Safari / Chrome'}</span>
+                </button>
+              </div>
+            )}
+
             {/* Google Sign-In */}
-            <button
-              type="button"
-              onClick={handleGoogleSignIn}
-              disabled={loading}
-              className="pop-btn w-full py-2.5 px-4 rounded-xl bg-white hover:bg-slate-50 text-slate-950 font-extrabold text-sm border-2 border-slate-950 shadow-[0_3px_0_#09091a] flex items-center justify-center gap-2.5 cursor-pointer"
-            >
-              <span className="w-5 h-5 rounded-full bg-amber-400 border border-slate-950 flex items-center justify-center text-xs font-black">
-                G
-              </span>
-              <span>Continuer avec Google</span>
-            </button>
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() => handleGoogleSignIn(false)}
+                disabled={loading}
+                className="pop-btn w-full min-h-[46px] py-2.5 px-4 rounded-xl bg-white hover:bg-slate-50 text-slate-950 font-extrabold text-sm border-2 border-slate-950 shadow-[0_3px_0_#09091a] flex items-center justify-center gap-2.5 cursor-pointer"
+              >
+                <span className="w-5 h-5 rounded-full bg-amber-400 border border-slate-950 flex items-center justify-center text-xs font-black">
+                  G
+                </span>
+                <span>{loading ? 'Connexion en cours...' : 'Continuer avec Google'}</span>
+              </button>
+
+              {isMobile && !inIframe && !inAppInfo.isInApp && (
+                <button
+                  type="button"
+                  onClick={() => handleGoogleSignIn(true)}
+                  disabled={loading}
+                  className="w-full min-h-[40px] py-2 px-3 rounded-xl bg-slate-100 dark:bg-[#191C4A] text-slate-700 dark:text-slate-200 text-xs font-bold border border-slate-300 dark:border-[#32377A] flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>
+                    {safariMobile
+                      ? 'Connexion Google directe (Safari iPhone)'
+                      : 'Si la fenêtre bloque : utiliser la redirection Google'}
+                  </span>
+                </button>
+              )}
+            </div>
 
             <div className="flex items-center gap-2 text-[11px] text-slate-400">
               <div className="h-px flex-1 bg-slate-200 dark:bg-[#292E6B]" />
@@ -521,7 +657,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     setShowConfirmPassword(false);
                     setAuthTab(tab.id);
                   }}
-                  className={`py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
+                  className={`min-h-[42px] py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
                     authTab === tab.id
                       ? 'bg-violet-500 text-white border-2 border-slate-950'
                       : 'bg-slate-100 dark:bg-[#191C4A] text-slate-700 dark:text-slate-300'
@@ -545,7 +681,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     placeholder="Ex: Paulin"
-                    className="w-full px-3.5 py-2 rounded-xl bg-slate-50 dark:bg-[#0D0F2B] border border-slate-300 dark:border-[#2F3478] text-sm"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0D0F2B] border border-slate-300 dark:border-[#2F3478] text-sm min-h-[44px]"
                   />
                 </div>
               )}
@@ -559,10 +695,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   <input
                     type="email"
                     required
+                    autoComplete="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="eleve@exemple.fr"
-                    className="w-full pl-9 pr-3.5 py-2 rounded-xl bg-slate-50 dark:bg-[#0D0F2B] border border-slate-300 dark:border-[#2F3478] text-sm"
+                    className="w-full pl-9 pr-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0D0F2B] border border-slate-300 dark:border-[#2F3478] text-sm min-h-[44px]"
                   />
                 </div>
               </div>
@@ -578,10 +715,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       type={showPassword ? 'text' : 'password'}
                       required
                       minLength={6}
+                      autoComplete={
+                        authTab === 'signup' ? 'new-password' : 'current-password'
+                      }
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="6 caractères minimum"
-                      className="w-full pl-9 pr-11 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0D0F2B] border border-slate-300 dark:border-[#2F3478] text-sm"
+                      className="w-full pl-9 pr-12 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0D0F2B] border border-slate-300 dark:border-[#2F3478] text-sm min-h-[44px]"
                     />
                     <button
                       type="button"
@@ -591,7 +731,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                           ? 'Masquer le mot de passe'
                           : 'Afficher le mot de passe'
                       }
-                      className="absolute right-1 top-1/2 -translate-y-1/2 w-9 h-9 rounded-lg flex items-center justify-center text-slate-500 hover:text-slate-900 dark:text-slate-300 dark:hover:text-amber-300 transition-colors cursor-pointer"
+                      className="absolute right-1 top-1/2 -translate-y-1/2 w-10 h-10 rounded-lg flex items-center justify-center text-slate-500 hover:text-slate-900 dark:text-slate-300 dark:hover:text-amber-300 transition-colors cursor-pointer"
                     >
                       {showPassword ? (
                         <EyeOff className="w-4 h-4" />
@@ -615,10 +755,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                         type={showConfirmPassword ? 'text' : 'password'}
                         required
                         minLength={6}
+                        autoComplete="new-password"
                         value={confirmPassword}
                         onChange={(e) => setConfirmPassword(e.target.value)}
                         placeholder="Retape ton mot de passe"
-                        className="w-full pl-9 pr-11 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0D0F2B] border border-slate-300 dark:border-[#2F3478] text-sm"
+                        className="w-full pl-9 pr-12 py-2.5 rounded-xl bg-slate-50 dark:bg-[#0D0F2B] border border-slate-300 dark:border-[#2F3478] text-sm min-h-[44px]"
                       />
                       <button
                         type="button"
@@ -628,7 +769,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                             ? 'Masquer la confirmation du mot de passe'
                             : 'Afficher la confirmation du mot de passe'
                         }
-                        className="absolute right-1 top-1/2 -translate-y-1/2 w-9 h-9 rounded-lg flex items-center justify-center text-slate-500 hover:text-slate-900 dark:text-slate-300 dark:hover:text-amber-300 transition-colors cursor-pointer"
+                        className="absolute right-1 top-1/2 -translate-y-1/2 w-10 h-10 rounded-lg flex items-center justify-center text-slate-500 hover:text-slate-900 dark:text-slate-300 dark:hover:text-amber-300 transition-colors cursor-pointer"
                       >
                         {showConfirmPassword ? (
                           <EyeOff className="w-4 h-4" />
@@ -656,7 +797,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       type="checkbox"
                       checked={parentalConsent}
                       onChange={(e) => setParentalConsent(e.target.checked)}
-                      className="mt-0.5 accent-amber-400"
+                      className="mt-0.5 accent-amber-400 w-4 h-4"
                     />
                     <span>
                       Je confirme avoir l’accord parental si j’ai moins de 15 ans (RGPD).
@@ -668,7 +809,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               <button
                 type="submit"
                 disabled={loading}
-                className="pop-btn w-full py-2.5 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm border-2 border-slate-950 shadow-[0_3px_0_#09091a] cursor-pointer"
+                className="pop-btn w-full min-h-[46px] py-2.5 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm border-2 border-slate-950 shadow-[0_3px_0_#09091a] cursor-pointer"
               >
                 {loading
                   ? 'Chargement...'
@@ -681,30 +822,21 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </form>
 
             {/* Local Guest Mode Config */}
-            <form
-              onSubmit={handleProfileSave}
-              className="pt-3 border-t border-slate-200 dark:border-[#282D6B] space-y-2.5"
-            >
+            <div className="pt-3 border-t border-slate-200 dark:border-[#282D6B] space-y-2">
               <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                Ou rester en mode invité local
+                Mode invité (découverte limitée sans compte)
               </p>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  maxLength={60}
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="Pseudo local (sans compte)"
-                  className="flex-1 px-3 py-2 rounded-xl bg-slate-50 dark:bg-[#0D0F2B] border border-slate-300 dark:border-[#2F3478] text-xs"
-                />
-                <button
-                  type="submit"
-                  className="px-3.5 py-2 rounded-xl bg-slate-200 dark:bg-[#191C4A] text-slate-900 dark:text-white text-xs font-bold cursor-pointer"
-                >
-                  Mode invité
-                </button>
-              </div>
-            </form>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                En mode invité, tu peux tester un quiz de 5 questions, quelques flashcards et explorer la galaxie en aperçu. Connecte-toi pour sauvegarder tes progrès.
+              </p>
+              <button
+                type="button"
+                onClick={onClose}
+                className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-[#191C4A] text-slate-800 dark:text-white text-xs font-bold border border-slate-300 dark:border-[#32377A] cursor-pointer"
+              >
+                Continuer en invité
+              </button>
+            </div>
           </div>
         )}
       </div>
@@ -726,7 +858,7 @@ export const CustomizeGalaxyModal: React.FC<CustomizeGalaxyModalProps> = ({
   onToggleSubject,
 }) => (
   <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm">
-    <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-[#13153A] border-2 border-slate-950 dark:border-[#3D4396] p-6 space-y-5 shadow-2xl max-h-[90vh] overflow-y-auto">
+    <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-[#13153A] border-2 border-slate-950 dark:border-[#3D4396] p-6 space-y-5 shadow-2xl max-h-[90dvh] overflow-y-auto">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2.5">
           <Settings2 className="w-5 h-5 text-amber-500" />
@@ -738,7 +870,7 @@ export const CustomizeGalaxyModal: React.FC<CustomizeGalaxyModalProps> = ({
           type="button"
           onClick={onClose}
           aria-label="Fermer"
-          className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+          className="touch-target rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white flex items-center justify-center cursor-pointer"
         >
           <X className="w-5 h-5" />
         </button>
@@ -768,7 +900,7 @@ export const CustomizeGalaxyModal: React.FC<CustomizeGalaxyModalProps> = ({
                 key={planet.id}
                 type="button"
                 onClick={() => onToggleSubject(planet.id)}
-                className={`p-3 rounded-xl border flex items-center justify-between gap-2 text-left cursor-pointer ${
+                className={`min-h-[48px] p-3 rounded-xl border flex items-center justify-between gap-2 text-left cursor-pointer ${
                   active
                     ? 'bg-indigo-50 dark:bg-[#181C4C] border-indigo-400'
                     : 'bg-slate-50 dark:bg-[#0D0F2B] border-slate-200 dark:border-[#25295E] opacity-60'
@@ -792,7 +924,7 @@ export const CustomizeGalaxyModal: React.FC<CustomizeGalaxyModalProps> = ({
       <button
         type="button"
         onClick={onClose}
-        className="pop-btn w-full py-2.5 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm border-2 border-slate-950 shadow-[0_3px_0_#09091a] cursor-pointer"
+        className="pop-btn w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm border-2 border-slate-950 shadow-[0_3px_0_#09091a] cursor-pointer"
       >
         Enregistrer ma galaxie
       </button>

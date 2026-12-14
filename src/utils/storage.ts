@@ -5,6 +5,7 @@ import {
   FlashcardGroupColorId,
   FlashcardGroupIconId,
   GalaxyShopState,
+  GalaxyStatePrefs,
   GradeLevel,
   NotificationPreferences,
   SubjectId,
@@ -15,6 +16,9 @@ import {
 } from '../data/cosmetics';
 
 const STORAGE_KEY = 'quizflash_galaxy_pop_v2';
+
+export const GUEST_MAX_DEMO_QUESTIONS = 5;
+export const GUEST_MAX_DEMO_FLASHCARDS = 4;
 
 export const DEFAULT_SHOP_STATE: GalaxyShopState = {
   virtualPoints: 180,
@@ -30,6 +34,33 @@ export const DEFAULT_SHOP_STATE: GalaxyShopState = {
   equippedPlanetSkins: {},
 };
 
+export const DEFAULT_GALAXY_PREFS: GalaxyStatePrefs = {
+  customPlanetNames: {},
+  planetFlags: {},
+  lightweightGraphics: false,
+  discoveredNodeIds: [],
+  earnedTrophyIds: [],
+  completedMissionIds: [],
+  personalGoals: [
+    {
+      id: 'goal-quiz-3',
+      title: 'Réaliser 3 quiz dans la semaine',
+      targetCount: 3,
+      currentCount: 0,
+      kind: 'quizzes',
+      completed: false,
+    },
+    {
+      id: 'goal-fc-10',
+      title: 'Maîtriser 10 flashcards',
+      targetCount: 10,
+      currentCount: 0,
+      kind: 'flashcards',
+      completed: false,
+    },
+  ],
+};
+
 export const DEFAULT_NOTIFICATION_PREFS: NotificationPreferences = {
   allMuted: false,
   categories: {
@@ -42,6 +73,8 @@ export const DEFAULT_NOTIFICATION_PREFS: NotificationPreferences = {
   quietHoursEnabled: false,
   quietStart: '22:00',
   quietEnd: '07:00',
+  keyboardPreference: 'quizflash',
+  plannerReminderEnabled: true,
 };
 
 export const GRADE_LABELS: Record<GradeLevel, string> = {
@@ -124,27 +157,23 @@ export const DEFAULT_APP_STATE: AppState = {
       id: 'plan-1',
       day: 'Aujourd’hui',
       subjectId: 'maths',
-      title: 'Relancer mission Fractions & Décimaux',
-      durationMin: 5,
+      title: 'Réviser Fractions & Décimaux',
+      durationMin: 10,
       done: false,
+      activityKind: 'quiz',
     },
     {
       id: 'plan-2',
       day: 'Demain',
       subjectId: 'svt',
-      title: 'Revoir les schémas de la cellule',
+      title: 'Flashcards La cellule',
       durationMin: 10,
       done: false,
-    },
-    {
-      id: 'plan-3',
-      day: 'Mercredi',
-      subjectId: 'francais',
-      title: 'Flashcards Classes grammaticales',
-      durationMin: 8,
-      done: true,
+      activityKind: 'flashcards',
     },
   ],
+  plannerExams: [],
+  plannerReminderEnabled: true,
   challenges: [
     {
       id: 'ch-1',
@@ -162,6 +191,8 @@ export const DEFAULT_APP_STATE: AppState = {
   privateGroups: [],
   feedbackReports: [],
   shop: { ...DEFAULT_SHOP_STATE },
+  galaxyPrefs: { ...DEFAULT_GALAXY_PREFS },
+  keyboardPreference: 'quizflash',
   notificationPrefs: {
     ...DEFAULT_NOTIFICATION_PREFS,
     categories: { ...DEFAULT_NOTIFICATION_PREFS.categories },
@@ -250,6 +281,31 @@ export function normalizeShopState(raw?: Partial<GalaxyShopState>): GalaxyShopSt
   };
 }
 
+export function normalizeGalaxyPrefs(raw?: Partial<GalaxyStatePrefs>): GalaxyStatePrefs {
+  return {
+    customPlanetNames:
+      raw?.customPlanetNames && typeof raw.customPlanetNames === 'object'
+        ? raw.customPlanetNames
+        : {},
+    planetFlags:
+      raw?.planetFlags && typeof raw.planetFlags === 'object'
+        ? raw.planetFlags
+        : {},
+    lightweightGraphics: Boolean(raw?.lightweightGraphics),
+    discoveredNodeIds: Array.isArray(raw?.discoveredNodeIds)
+      ? raw!.discoveredNodeIds
+      : [],
+    earnedTrophyIds: Array.isArray(raw?.earnedTrophyIds) ? raw!.earnedTrophyIds : [],
+    completedMissionIds: Array.isArray(raw?.completedMissionIds)
+      ? raw!.completedMissionIds
+      : [],
+    personalGoals:
+      Array.isArray(raw?.personalGoals) && raw!.personalGoals.length > 0
+        ? raw!.personalGoals
+        : DEFAULT_GALAXY_PREFS.personalGoals,
+  };
+}
+
 export function normalizeNotificationPrefs(
   raw?: Partial<NotificationPreferences>
 ): NotificationPreferences {
@@ -262,6 +318,12 @@ export function normalizeNotificationPrefs(
     quietHoursEnabled: Boolean(raw?.quietHoursEnabled),
     quietStart: raw?.quietStart || DEFAULT_NOTIFICATION_PREFS.quietStart,
     quietEnd: raw?.quietEnd || DEFAULT_NOTIFICATION_PREFS.quietEnd,
+    keyboardPreference:
+      raw?.keyboardPreference === 'native' ? 'native' : 'quizflash',
+    plannerReminderEnabled:
+      raw?.plannerReminderEnabled !== undefined
+        ? Boolean(raw.plannerReminderEnabled)
+        : true,
   };
 }
 
@@ -292,10 +354,23 @@ export function loadAppState(): AppState {
       flashcardGroups: migrated.groups,
       customFlashcards: migrated.cards,
       flashcardSession: parsed.flashcardSession,
+      plannerTasks: Array.isArray(parsed.plannerTasks)
+        ? parsed.plannerTasks
+        : DEFAULT_APP_STATE.plannerTasks,
+      plannerExams: Array.isArray(parsed.plannerExams) ? parsed.plannerExams : [],
+      plannerReminderEnabled:
+        parsed.plannerReminderEnabled !== undefined
+          ? Boolean(parsed.plannerReminderEnabled)
+          : true,
       friends: parsed.friends ?? [],
       privateGroups: parsed.privateGroups ?? [],
       feedbackReports: parsed.feedbackReports ?? [],
       shop: normalizeShopState(parsed.shop),
+      galaxyPrefs: normalizeGalaxyPrefs(
+        parsed.galaxyPrefs ?? parsed.profile?.customization?.galaxyPrefs
+      ),
+      keyboardPreference:
+        parsed.keyboardPreference === 'native' ? 'native' : 'quizflash',
       notificationPrefs: normalizeNotificationPrefs(parsed.notificationPrefs),
       readNotificationIds: Array.isArray(parsed.readNotificationIds)
         ? parsed.readNotificationIds

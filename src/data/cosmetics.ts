@@ -565,6 +565,15 @@ export const GALACTIC_SHOP_ITEMS: GalacticShopItem[] = [
     emoji: '🔥',
     accentHex: '#FB7185',
   },
+  {
+    id: 'rocket-solar-sail',
+    category: 'rockets',
+    name: 'Voilier Solaire Doré',
+    description: 'Voile photonique ultra-légère propulsée par les rayons du Soleil.',
+    pricePoints: 180,
+    emoji: '⛵',
+    accentHex: '#FBBF24',
+  },
 
   // Satellites
   {
@@ -594,6 +603,15 @@ export const GALACTIC_SHOP_ITEMS: GalacticShopItem[] = [
     emoji: '🔭',
     accentHex: '#34D399',
   },
+  {
+    id: 'sat-hubble',
+    category: 'satellites',
+    name: 'Station Orbitale Galaxie',
+    description: 'Relais scientifique avancé qui suit tes notions maîtrisées.',
+    pricePoints: 200,
+    emoji: '🛸',
+    accentHex: '#60A5FA',
+  },
 
   // Space decorations
   {
@@ -622,6 +640,24 @@ export const GALACTIC_SHOP_ITEMS: GalacticShopItem[] = [
     pricePoints: 140,
     emoji: '✨',
     accentHex: '#38BDF8',
+  },
+  {
+    id: 'decor-nebula-cloud',
+    category: 'decorations',
+    name: 'Nuage Nébuleuse Violet',
+    description: 'Voile cosmique lumineux autour des orbites.',
+    pricePoints: 150,
+    emoji: '🌀',
+    accentHex: '#A855F7',
+  },
+  {
+    id: 'decor-space-station',
+    category: 'decorations',
+    name: 'Station du Savoir',
+    description: 'Base spatiale en orbite haute visible dans ta galaxie.',
+    pricePoints: 190,
+    emoji: '🛰️',
+    accentHex: '#FACC15',
   },
 
   // Planet skins (can be equipped onto any selected planet!)
@@ -758,6 +794,113 @@ export const GALACTIC_SHOP_ITEMS: GalacticShopItem[] = [
     emoji: '🏛️',
     accentHex: '#A78BFA',
     profileTarget: { kind: 'title', presetId: 'Architecte du Cosmos' },
+  },
+];
+
+export const PLANET_FLAG_OPTIONS = [
+  '🚀',
+  '🌟',
+  '🏆',
+  '⚡',
+  '🔥',
+  '🪐',
+  '🧠',
+  '✨',
+];
+
+export interface GalacticMission {
+  id: string;
+  title: string;
+  description: string;
+  kind: 'quizzes' | 'xp' | 'flashcards' | 'planets';
+  target: number;
+  rewardPoints: number;
+}
+
+export const GALACTIC_MISSIONS: GalacticMission[] = [
+  {
+    id: 'mission-first-launch',
+    title: 'Premier décollage',
+    description: 'Termine 1 quiz pour lancer ta fusée en orbite.',
+    kind: 'quizzes',
+    target: 1,
+    rewardPoints: 40,
+  },
+  {
+    id: 'mission-5-quizzes',
+    title: 'Explorateur régulier',
+    description: 'Complète 5 quiz sur le programme officiel.',
+    kind: 'quizzes',
+    target: 5,
+    rewardPoints: 100,
+  },
+  {
+    id: 'mission-20-flashcards',
+    title: 'Mémoire stellaire',
+    description: 'Maîtrise 20 flashcards grâce à la répétition espacée.',
+    kind: 'flashcards',
+    target: 20,
+    rewardPoints: 120,
+  },
+  {
+    id: 'mission-4-planets',
+    title: 'Grand tour des planètes',
+    description: 'Explore au moins 4 matières différentes.',
+    kind: 'planets',
+    target: 4,
+    rewardPoints: 150,
+  },
+  {
+    id: 'mission-500-xp',
+    title: 'Capitaine solaire',
+    description: 'Atteins 500 XP dans ton profil élève.',
+    kind: 'xp',
+    target: 500,
+    rewardPoints: 180,
+  },
+];
+
+export interface GalaxyTrophy {
+  id: string;
+  name: string;
+  description: string;
+  emoji: string;
+  kind: 'quizzes' | 'xp' | 'flashcards' | 'planets';
+  target: number;
+}
+
+export const GALAXY_TROPHIES: GalaxyTrophy[] = [
+  {
+    id: 'trophy-orbit',
+    name: 'Mise en orbite',
+    description: 'Premier quiz validé.',
+    emoji: '🚀',
+    kind: 'quizzes',
+    target: 1,
+  },
+  {
+    id: 'trophy-constellation',
+    name: 'Maître des constellations',
+    description: '3 matières explorées dans la galaxie.',
+    emoji: '🌌',
+    kind: 'planets',
+    target: 3,
+  },
+  {
+    id: 'trophy-cards',
+    name: 'Archiviste lunaire',
+    description: '25 flashcards maîtrisées.',
+    emoji: '🃏',
+    kind: 'flashcards',
+    target: 25,
+  },
+  {
+    id: 'trophy-supernova',
+    name: 'Énergie Supernova',
+    description: '1 000 XP cumulés.',
+    emoji: '🌟',
+    kind: 'xp',
+    target: 1000,
   },
 ];
 

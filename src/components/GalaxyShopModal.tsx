@@ -19,9 +19,12 @@ import {
 import { PLANET_SUBJECTS } from '../data/curriculum';
 import { AppState, SubjectId } from '../types';
 import { PlanetIcon } from './PlanetIcons';
+import { GuestNoticeCard } from './GuestNoticeCard';
 
 interface GalaxyShopPanelProps {
   state: AppState;
+  isGuest?: boolean;
+  onOpenConnectPrompt?: () => void;
   selectedPlanetId: SubjectId;
   onUnlockShopItem: (item: GalacticShopItem) => void;
   onEquipShopItem: (item: GalacticShopItem, targetPlanetId?: SubjectId) => void;
@@ -41,6 +44,8 @@ const CATEGORY_TABS: { id: 'all' | 'owned' | GalacticShopCategory; label: string
 
 export const GalaxyShopPanel: React.FC<GalaxyShopPanelProps> = ({
   state,
+  isGuest = false,
+  onOpenConnectPrompt,
   selectedPlanetId,
   onUnlockShopItem,
   onEquipShopItem,
@@ -136,6 +141,17 @@ export const GalaxyShopPanel: React.FC<GalaxyShopPanelProps> = ({
         </div>
       </div>
 
+      {/* Guest notice */}
+      {isGuest && (
+        <div className="px-5 pt-4">
+          <GuestNoticeCard
+            title="Boutique en aperçu (mode invité)"
+            description="Tu peux parcourir tous les objets cosmiques 100 % gratuits. Connecte-toi pour débloquer et équiper fusées, satellites, décors et skins dans ta galaxie."
+            onConnect={onOpenConnectPrompt}
+          />
+        </div>
+      )}
+
       {/* Category Filter Pills */}
       <div className="px-5 pt-4 flex flex-wrap gap-2">
         {CATEGORY_TABS.map((tab) => {
@@ -145,7 +161,7 @@ export const GalaxyShopPanel: React.FC<GalaxyShopPanelProps> = ({
               key={tab.id}
               type="button"
               onClick={() => setCategory(tab.id)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-extrabold border-2 transition-colors cursor-pointer ${
+              className={`min-h-[44px] px-3 py-1.5 rounded-xl text-xs font-extrabold border-2 transition-colors cursor-pointer ${
                 active
                   ? 'bg-amber-400 text-slate-950 border-slate-950 shadow-[0_2px_0_#09091a]'
                   : 'bg-[#FFF8E7] dark:bg-[#0D0F2B] text-slate-700 dark:text-slate-300 border-slate-950/20 dark:border-[#2C3174] hover:border-amber-400'
@@ -250,7 +266,16 @@ export const GalaxyShopPanel: React.FC<GalaxyShopPanelProps> = ({
               )}
 
               {/* Action button */}
-              {ownedSet.has(previewItem.id) ? (
+              {isGuest ? (
+                <button
+                  type="button"
+                  onClick={onOpenConnectPrompt}
+                  className="pop-btn w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-amber-400 text-slate-950 font-extrabold text-sm border-2 border-slate-950 flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Lock className="w-4 h-4" />
+                  <span>Se connecter pour débloquer</span>
+                </button>
+              ) : ownedSet.has(previewItem.id) ? (
                 <button
                   type="button"
                   onClick={() =>
@@ -259,7 +284,7 @@ export const GalaxyShopPanel: React.FC<GalaxyShopPanelProps> = ({
                       previewItem.category === 'planetSkins' ? skinPlanetTarget : undefined
                     )
                   }
-                  className={`w-full py-2.5 px-4 rounded-xl font-extrabold text-sm border-2 flex items-center justify-center gap-2 cursor-pointer ${
+                  className={`w-full min-h-[44px] py-2.5 px-4 rounded-xl font-extrabold text-sm border-2 flex items-center justify-center gap-2 cursor-pointer ${
                     isItemEquipped(previewItem)
                       ? 'bg-emerald-400/20 text-emerald-700 dark:text-emerald-300 border-emerald-500'
                       : 'pop-btn bg-amber-400 text-slate-950 border-slate-950 shadow-[0_3px_0_#09091a]'
@@ -280,7 +305,7 @@ export const GalaxyShopPanel: React.FC<GalaxyShopPanelProps> = ({
                   type="button"
                   disabled={shop.virtualPoints < previewItem.pricePoints}
                   onClick={() => onUnlockShopItem(previewItem)}
-                  className="pop-btn w-full py-2.5 px-4 rounded-xl bg-amber-400 disabled:bg-slate-200 dark:disabled:bg-[#191D4D] text-slate-950 disabled:text-slate-500 font-extrabold text-sm border-2 border-slate-950 shadow-[0_3px_0_#09091a] disabled:shadow-none flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed"
+                  className="pop-btn w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-amber-400 disabled:bg-slate-200 dark:disabled:bg-[#191D4D] text-slate-950 disabled:text-slate-500 font-extrabold text-sm border-2 border-slate-950 shadow-[0_3px_0_#09091a] disabled:shadow-none flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed"
                 >
                   {shop.virtualPoints >= previewItem.pricePoints ? (
                     <>
@@ -377,11 +402,11 @@ export const GalaxyShopPanel: React.FC<GalaxyShopPanelProps> = ({
                           e.stopPropagation();
                           setPreviewItem(item);
                         }}
-                        className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#151845] border border-slate-950/25 dark:border-[#343982] text-[11px] font-bold text-slate-800 dark:text-slate-200 cursor-pointer"
+                        className="min-h-[36px] px-2.5 py-1 rounded-lg bg-white dark:bg-[#151845] border border-slate-950/25 dark:border-[#343982] text-[11px] font-bold text-slate-800 dark:text-slate-200 cursor-pointer"
                       >
                         Aperçu
                       </button>
-                      {owned ? (
+                      {!isGuest && (owned ? (
                         <button
                           type="button"
                           onClick={(e) => {
@@ -391,7 +416,7 @@ export const GalaxyShopPanel: React.FC<GalaxyShopPanelProps> = ({
                               item.category === 'planetSkins' ? skinPlanetTarget : undefined
                             );
                           }}
-                          className="px-2.5 py-1 rounded-lg bg-amber-400 text-slate-950 border border-slate-950 text-[11px] font-extrabold cursor-pointer"
+                          className="min-h-[36px] px-2.5 py-1 rounded-lg bg-amber-400 text-slate-950 border border-slate-950 text-[11px] font-extrabold cursor-pointer"
                         >
                           {equipped ? 'Retirer/Actif' : 'Équiper'}
                         </button>
@@ -403,11 +428,11 @@ export const GalaxyShopPanel: React.FC<GalaxyShopPanelProps> = ({
                             e.stopPropagation();
                             onUnlockShopItem(item);
                           }}
-                          className="px-2.5 py-1 rounded-lg bg-amber-400 disabled:bg-slate-200 dark:disabled:bg-[#191D4D] text-slate-950 disabled:text-slate-400 border border-slate-950 disabled:border-transparent text-[11px] font-extrabold cursor-pointer disabled:cursor-not-allowed"
+                          className="min-h-[36px] px-2.5 py-1 rounded-lg bg-amber-400 disabled:bg-slate-200 dark:disabled:bg-[#191D4D] text-slate-950 disabled:text-slate-400 border border-slate-950 disabled:border-transparent text-[11px] font-extrabold cursor-pointer disabled:cursor-not-allowed"
                         >
                           Débloquer
                         </button>
-                      )}
+                      ))}
                     </div>
                   </div>
                 </div>

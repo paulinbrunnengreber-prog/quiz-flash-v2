@@ -42,9 +42,11 @@ import {
 import { PlanetIcon } from './PlanetIcons';
 import { GalaxySelect } from './GalaxySelect';
 import { ProfileCardView } from './AvatarCanvas';
+import { GuestNoticeCard } from './GuestNoticeCard';
 
 interface FriendsPageProps {
   state: AppState;
+  isGuest?: boolean;
   isCloudSignedIn: boolean;
   currentUid?: string;
   cloudRequests: CloudFriendRequest[];
@@ -160,6 +162,7 @@ const LiveRoomLeaderboard: React.FC<{ roomCode: string }> = ({ roomCode }) => {
 
 export const FriendsPage: React.FC<FriendsPageProps> = ({
   state,
+  isGuest = false,
   isCloudSignedIn,
   currentUid,
   cloudRequests,
@@ -230,6 +233,10 @@ export const FriendsPage: React.FC<FriendsPageProps> = ({
 
   const handleAddFriendSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isGuest) {
+      onOpenConnectPrompt();
+      return;
+    }
     if (!friendCodeInput.trim()) return;
     setStatusFeedback(null);
     setBusy(true);
@@ -248,6 +255,10 @@ export const FriendsPage: React.FC<FriendsPageProps> = ({
 
   const handleJoinRoomSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isGuest) {
+      onOpenConnectPrompt();
+      return;
+    }
     if (!joinRoomInput.trim()) return;
     setStatusFeedback(null);
     setBusy(true);
@@ -266,6 +277,10 @@ export const FriendsPage: React.FC<FriendsPageProps> = ({
 
   const handleCreateGroupSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isGuest) {
+      onOpenConnectPrompt();
+      return;
+    }
     if (!groupName.trim()) return;
     setBusy(true);
     try {
@@ -278,6 +293,10 @@ export const FriendsPage: React.FC<FriendsPageProps> = ({
 
   const handleJoinGroupSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isGuest) {
+      onOpenConnectPrompt();
+      return;
+    }
     if (!joinGroupInput.trim()) return;
     setStatusFeedback(null);
     setBusy(true);
@@ -331,19 +350,12 @@ export const FriendsPage: React.FC<FriendsPageProps> = ({
       )}
 
       {/* Sync notice if not signed in */}
-      {!isCloudSignedIn && (
-        <div className="rounded-2xl p-4 bg-indigo-50 dark:bg-[#151845] border border-indigo-200 dark:border-[#343A82] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-200">
-            Tu es en <strong>mode invité local</strong>. Connecte un compte pour jouer en temps réel avec tes amis sur plusieurs appareils (aucun faux joueur n’est généré).
-          </p>
-          <button
-            type="button"
-            onClick={onOpenConnectPrompt}
-            className="px-4 py-2 rounded-xl bg-violet-500 text-white text-xs font-bold border-2 border-slate-950 cursor-pointer whitespace-nowrap"
-          >
-            Connexion / Inscription
-          </button>
-        </div>
+      {(isGuest || !isCloudSignedIn) && (
+        <GuestNoticeCard
+          title="Amis & défis multijoueurs (compte connecté requis)"
+          description="Connecte-toi gratuitement pour ajouter des amis par code privé, créer des salons en direct et partager tes groupes de flashcards."
+          onConnect={onOpenConnectPrompt}
+        />
       )}
 
       {/* 7 Game Modes */}
@@ -417,12 +429,16 @@ export const FriendsPage: React.FC<FriendsPageProps> = ({
 
               <button
                 type="button"
-                disabled={busy}
-                onClick={() => onCreateChallenge(subjectId, selectedMode, targetScore)}
-                className="pop-btn w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm border-2 border-slate-950 shadow-[0_3px_0_#09091a] cursor-pointer"
+                disabled={busy || isGuest}
+                onClick={() =>
+                  isGuest
+                    ? onOpenConnectPrompt()
+                    : onCreateChallenge(subjectId, selectedMode, targetScore)
+                }
+                className="pop-btn min-h-[44px] w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-45 text-slate-950 font-bold text-sm border-2 border-slate-950 shadow-[0_3px_0_#09091a] cursor-pointer"
               >
                 <Flame className="w-4 h-4" />
-                <span>Créer le salon privé</span>
+                <span>{isGuest ? 'Connexion requise' : 'Créer le salon privé'}</span>
               </button>
             </div>
           </div>

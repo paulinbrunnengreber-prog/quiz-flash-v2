@@ -17,6 +17,18 @@ export type SubjectId =
 
 export type DifficultyLevel = 'facile' | 'moyen' | 'difficile' | 'all';
 
+export type MainTab = 'home' | 'revise' | 'galaxy' | 'space';
+export type ReviseSubView = 'hub' | 'quiz' | 'flashcards' | 'courses';
+export type SpaceSubView =
+  | 'hub'
+  | 'planning'
+  | 'friends'
+  | 'profile'
+  | 'settings'
+  | 'history';
+
+export type KeyboardPreference = 'quizflash' | 'native';
+
 export interface QuizQuestion {
   id: string;
   question: string;
@@ -37,6 +49,8 @@ export interface FlashcardItem {
   subjectId: SubjectId;
   chapterId: string;
   chapterTitle: string;
+  notionTitle?: string;
+  grade?: GradeLevel;
 }
 
 export interface LunarChapter {
@@ -107,10 +121,25 @@ export interface ImportedCourse {
 export interface PlannerTask {
   id: string;
   day: string;
+  dateIso?: string;
   subjectId: SubjectId;
   title: string;
   durationMin: number;
   done: boolean;
+  sourceExamId?: string;
+  activityKind?: 'course' | 'flashcards' | 'quiz' | 'custom';
+  chapterTitle?: string;
+}
+
+export interface PlannerExam {
+  id: string;
+  subjectId: SubjectId;
+  chapterTitle: string;
+  examDateIso: string; // YYYY-MM-DD
+  availableDays: string[];
+  minutesPerSession: number;
+  reminderEnabled?: boolean;
+  createdAt: string;
 }
 
 export type MultiplayerModeId =
@@ -174,6 +203,25 @@ export interface ProfilePrivacySettings {
   showTitleAndEmoji: boolean;
 }
 
+export interface GalaxyPersonalGoal {
+  id: string;
+  title: string;
+  targetCount: number;
+  currentCount: number;
+  kind: 'quizzes' | 'flashcards' | 'chapters';
+  completed: boolean;
+}
+
+export interface GalaxyStatePrefs {
+  customPlanetNames: Partial<Record<SubjectId, string>>;
+  planetFlags: Partial<Record<SubjectId, string>>;
+  lightweightGraphics: boolean;
+  discoveredNodeIds: string[];
+  earnedTrophyIds: string[];
+  completedMissionIds: string[];
+  personalGoals: GalaxyPersonalGoal[];
+}
+
 export interface ProfileCustomization {
   avatarMode: 'preset' | 'photo';
   avatarPresetId: string;
@@ -191,6 +239,7 @@ export interface ProfileCustomization {
   equippedBadgeIds: string[];
   visualEffectsEnabled: boolean;
   privacy: ProfilePrivacySettings;
+  galaxyPrefs?: GalaxyStatePrefs;
 }
 
 export interface UserProfile {
@@ -264,6 +313,8 @@ export interface FlashcardSessionState {
   updatedAt: string;
 }
 
+export type FlashcardSrsRating = 'again' | 'hard' | 'good' | 'easy';
+
 export interface FlashcardSrsRecord {
   cardId: string;
   repetitions: number;
@@ -272,7 +323,7 @@ export interface FlashcardSrsRecord {
   lapses: number;
   dueAt: string;
   lastReviewedAt: string;
-  lastOutcome: 'mastered' | 'review';
+  lastOutcome: FlashcardSrsRating | 'mastered' | 'review';
 }
 
 export interface FlashcardSessionEntry {
@@ -310,6 +361,8 @@ export interface NotificationPreferences {
   quietHoursEnabled: boolean;
   quietStart: string;
   quietEnd: string;
+  keyboardPreference?: KeyboardPreference;
+  plannerReminderEnabled?: boolean;
 }
 
 export interface SharedFlashcardCardPayload {
@@ -366,15 +419,18 @@ export interface AppState {
   flashcardSession?: FlashcardSessionState;
   importedCourses: ImportedCourse[];
   plannerTasks: PlannerTask[];
+  plannerExams: PlannerExam[];
+  plannerReminderEnabled: boolean;
   challenges: FriendChallenge[];
   friends: FriendRecord[];
   privateGroups: PrivateGroup[];
   feedbackReports: FeedbackReport[];
   shop: GalaxyShopState;
+  galaxyPrefs: GalaxyStatePrefs;
+  keyboardPreference: KeyboardPreference;
   notificationPrefs: NotificationPreferences;
   readNotificationIds: string[];
   hasSeenWelcomeTutorial: boolean;
   offlinePacks: OfflinePackRecord[];
   pendingCloudSync: PendingCloudSyncState;
 }
-

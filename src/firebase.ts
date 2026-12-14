@@ -1,5 +1,12 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import {
+  browserLocalPersistence,
+  browserSessionPersistence,
+  getAuth,
+  GoogleAuthProvider,
+  indexedDBLocalPersistence,
+  setPersistence,
+} from 'firebase/auth';
 import {
   doc,
   Firestore,
@@ -33,6 +40,82 @@ export const db = createFirestoreInstance();
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export const authPersistenceReady: Promise<void> = (async () => {
+  if (typeof window === 'undefined') return;
+  try {
+    await setPersistence(auth, indexedDBLocalPersistence);
+  } catch {
+    try {
+      await setPersistence(auth, browserLocalPersistence);
+    } catch {
+      try {
+        await setPersistence(auth, browserSessionPersistence);
+      } catch {
+        // Fallback to Firebase in-memory persistence if browser blocks all storage
+      }
+    }
+  }
+})();
+
+export function detectInAppBrowser(userAgent?: string): {
+  isInApp: boolean;
+  appName: string | null;
+} {
+  const ua =
+    userAgent ?? (typeof navigator !== 'undefined' ? navigator.userAgent : '');
+  if (!ua) return { isInApp: false, appName: null };
+
+  const checks: { pattern: RegExp; label: string }[] = [
+    { pattern: /Instagram/i, label: 'Instagram' },
+    { pattern: /FBAN|FBAV|FB_IAB/i, label: 'Facebook' },
+    { pattern: /Snapchat/i, label: 'Snapchat' },
+    { pattern: /BytedanceWebview|musical_ly|TikTok/i, label: 'TikTok' },
+    { pattern: /LinkedInApp/i, label: 'LinkedIn' },
+    { pattern: /Line\//i, label: 'LINE' },
+    { pattern: /MicroMessenger/i, label: 'WeChat' },
+    { pattern: /GSA\//i, label: 'Google App' },
+    { pattern: /; wv\)/i, label: 'navigateur intégré Android' },
+  ];
+
+  for (const item of checks) {
+    if (item.pattern.test(ua)) {
+      return { isInApp: true, appName: item.label };
+    }
+  }
+
+  return { isInApp: false, appName: null };
+}
+
+export function isMobileBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  if (/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(ua)) {
+    return true;
+  }
+  if (/Macintosh/i.test(ua) && typeof navigator.maxTouchPoints === 'number' && navigator.maxTouchPoints > 1) {
+    return true;
+  }
+  return false;
+}
+
+export function isSafariMobile(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const isIos =
+    /iPhone|iPad|iPod/i.test(ua) ||
+    (/Macintosh/i.test(ua) && typeof navigator.maxTouchPoints === 'number' && navigator.maxTouchPoints > 1);
+  return isIos && /Safari/i.test(ua) && !/CriOS|FxiOS|EdgiOS/i.test(ua);
+}
+
+export function isRunningInIframe(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
 
 export enum OperationType {
   CREATE = 'create',

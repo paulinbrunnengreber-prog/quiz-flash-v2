@@ -48,6 +48,7 @@ import { auth } from '../firebase';
 import {
   AppState,
   GradeLevel,
+  KeyboardPreference,
   MissionHistoryEntry,
   NotificationCategory,
   NotificationPreferences,
@@ -71,14 +72,20 @@ import { GalaxySelect } from './GalaxySelect';
 import { InfoPageKind } from './InfoPagesModal';
 import { ProfileCardView } from './AvatarCanvas';
 import { ProfileCustomizerModal } from './ProfileCustomizerModal';
+import { GuestNoticeCard } from './GuestNoticeCard';
 
 interface ProfilePageProps {
   state: AppState;
+  isGuest?: boolean;
   firebaseUser?: FirebaseUser | null;
   cloudRequests?: CloudFriendRequest[];
   isVerifiedAdmin?: boolean;
   isCloudSignedIn?: boolean;
   isSyncingCloud?: boolean;
+  keyboardPreference?: KeyboardPreference;
+  onToggleKeyboardPreference?: (next: KeyboardPreference) => void;
+  lightweightGalaxy?: boolean;
+  onToggleLightweightGalaxy?: (next: boolean) => void;
   onUpdateGrade: (grade: GradeLevel) => void;
   onToggleSubject: (subjectId: SubjectId) => void;
   onToggleTheme?: () => void;
@@ -126,11 +133,16 @@ const NOTIFICATION_CATEGORY_LABELS: {
 
 export const ProfilePage: React.FC<ProfilePageProps> = ({
   state,
+  isGuest = false,
   firebaseUser,
   cloudRequests = [],
   isVerifiedAdmin,
   isCloudSignedIn,
   isSyncingCloud,
+  keyboardPreference = 'quizflash',
+  onToggleKeyboardPreference,
+  lightweightGalaxy = false,
+  onToggleLightweightGalaxy,
   onUpdateGrade,
   onToggleSubject,
   onToggleTheme,
@@ -249,6 +261,10 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   };
 
   const handleTogglePrivacyField = (key: keyof ProfilePrivacySettings) => {
+    if (isGuest) {
+      onOpenSignIn();
+      return;
+    }
     const nextCustomization: ProfileCustomization = {
       ...customization,
       privacy: {
@@ -399,17 +415,17 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         <div className="flex flex-wrap items-center gap-2 self-start">
           <button
             type="button"
-            onClick={() => setShowCustomizer(true)}
-            className="pop-btn inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-sm font-extrabold border-2 border-slate-950 shadow-[0_3px_0_#09091a] cursor-pointer"
+            onClick={() => (isGuest ? onOpenSignIn() : setShowCustomizer(true))}
+            className="pop-btn min-h-[44px] inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-sm font-extrabold border-2 border-slate-950 shadow-[0_3px_0_#09091a] cursor-pointer"
           >
-            <Edit3 className="w-4 h-4" />
-            <span>Modifier mon profil</span>
+            {isGuest ? <Lock className="w-4 h-4" /> : <Edit3 className="w-4 h-4" />}
+            <span>{isGuest ? 'Profil (compte requis)' : 'Modifier mon profil'}</span>
           </button>
 
           <button
             type="button"
             onClick={onOpenSignIn}
-            className="pop-btn inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-violet-500 hover:bg-violet-400 text-white text-sm font-bold border-2 border-slate-950 shadow-[0_3px_0_#09091a] cursor-pointer"
+            className="pop-btn min-h-[44px] inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-violet-500 hover:bg-violet-400 text-white text-sm font-bold border-2 border-slate-950 shadow-[0_3px_0_#09091a] cursor-pointer"
           >
             <UserCheck className="w-4 h-4" />
             <span>
@@ -421,7 +437,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
             <button
               type="button"
               onClick={onOpenAdminPanel}
-              className="pop-btn inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-[#EFE2BC] hover:bg-[#F5EBD0] text-slate-950 text-sm font-bold border-2 border-slate-950 shadow-[0_3px_0_#09091a] cursor-pointer"
+              className="pop-btn min-h-[44px] inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-[#EFE2BC] hover:bg-[#F5EBD0] text-slate-950 text-sm font-bold border-2 border-slate-950 shadow-[0_3px_0_#09091a] cursor-pointer"
             >
               <Shield className="w-4 h-4" />
               <span>Admin</span>
@@ -429,6 +445,14 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           )}
         </div>
       </div>
+
+      {isGuest && (
+        <GuestNoticeCard
+          title="Mode invité : aperçu du profil"
+          description="Connecte-toi gratuitement pour personnaliser ton avatar, modifier ton pseudo, enregistrer ta classe et synchroniser tes statistiques sur tous tes appareils."
+          onConnect={onOpenSignIn}
+        />
+      )}
 
       {/* 1. Showcase Card: Avatar/Photo, Banner, Pseudo, Bio, Grade, Galactic Level, XP, Badges, Planets */}
       <ProfileCardView
@@ -441,14 +465,16 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
           streakDays: state.profile.streakDays,
         }}
         actionSlot={
-          <button
-            type="button"
-            onClick={() => setShowCustomizer(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#FFFDF5]/95 hover:bg-amber-300 text-slate-950 text-xs font-extrabold border-2 border-slate-950 shadow-[0_2px_0_#09091a] cursor-pointer"
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span>Modifier mon profil</span>
-          </button>
+          !isGuest ? (
+            <button
+              type="button"
+              onClick={() => setShowCustomizer(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#FFFDF5]/95 hover:bg-amber-300 text-slate-950 text-xs font-extrabold border-2 border-slate-950 shadow-[0_2px_0_#09091a] cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>Modifier mon profil</span>
+            </button>
+          ) : undefined
         }
       />
 
@@ -938,11 +964,13 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
             </div>
           </div>
 
-          <div className="p-4 rounded-2xl bg-white dark:bg-[#0D0F2B] border border-slate-950/15 dark:border-[#2C3174]">
+          <div className="p-4 rounded-2xl bg-white dark:bg-[#0D0F2B] border border-slate-950/15 dark:border-[#2C3174] space-y-3">
             <GalaxySelect
               label="Classe et niveau scolaire (6e à Terminale)"
               value={state.profile.grade}
-              onChange={(val) => onUpdateGrade(val as GradeLevel)}
+              onChange={(val) =>
+                isGuest ? onOpenSignIn() : onUpdateGrade(val as GradeLevel)
+              }
               searchable={false}
               options={ALL_GRADES.map((grade) => ({
                 value: grade,
@@ -950,6 +978,56 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                 subtitle: 'Programmes officiels 2026-2027',
               }))}
             />
+
+            {onToggleKeyboardPreference && (
+              <div className="pt-2 border-t border-slate-200 dark:border-[#2C3174] flex items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-extrabold text-slate-900 dark:text-white">
+                    Clavier d’exercice (Maths / Langues)
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {keyboardPreference === 'quizflash'
+                      ? 'Clavier QuizFlash activé'
+                      : 'Clavier téléphone natif activé'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onToggleKeyboardPreference(
+                      keyboardPreference === 'quizflash' ? 'native' : 'quizflash'
+                    )
+                  }
+                  className="min-h-[40px] px-3 rounded-xl bg-slate-100 dark:bg-[#191D4D] text-xs font-extrabold cursor-pointer"
+                >
+                  {keyboardPreference === 'quizflash' ? 'QuizFlash' : 'Téléphone'}
+                </button>
+              </div>
+            )}
+
+            {onToggleLightweightGalaxy && (
+              <div className="pt-2 border-t border-slate-200 dark:border-[#2C3174] flex items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-extrabold text-slate-900 dark:text-white">
+                    Mode graphique léger (Galaxie)
+                  </p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Réduit les animations pour économiser la batterie
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onToggleLightweightGalaxy(!lightweightGalaxy)}
+                  className={`min-h-[40px] px-3 rounded-xl text-xs font-extrabold cursor-pointer ${
+                    lightweightGalaxy
+                      ? 'bg-emerald-400 text-slate-950'
+                      : 'bg-slate-100 dark:bg-[#191D4D] text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  {lightweightGalaxy ? 'Activé' : 'Désactivé'}
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -1505,7 +1583,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
       </div>
 
       {/* Live Preview Customization Studio */}
-      {showCustomizer && (
+      {showCustomizer && !isGuest && (
         <ProfileCustomizerModal
           state={state}
           onSave={(payload) => {

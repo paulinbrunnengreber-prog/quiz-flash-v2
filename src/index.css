@@ -6,14 +6,25 @@
     --font-display: 'Bricolage Grotesque', 'Plus Jakarta Sans', system-ui, sans-serif;
     --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+    --safe-left: env(safe-area-inset-left, 0px);
+    --safe-right: env(safe-area-inset-right, 0px);
+  }
+
+  html {
+    overflow-x: clip;
+    -webkit-tap-highlight-color: transparent;
   }
 
   body {
     font-family: var(--font-sans);
     background-color: #f4f5fb;
     color: #131538;
-    min-height: 100vh;
-    overflow-x: hidden;
+    min-height: 100dvh;
+    overflow-x: clip;
+    padding-left: var(--safe-left);
+    padding-right: var(--safe-right);
   }
 
   .dark body {
@@ -29,6 +40,23 @@
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
   }
+}
+
+.pt-safe {
+  padding-top: max(0.5rem, env(safe-area-inset-top, 0px));
+}
+
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom, 0px));
+}
+
+.pb-nav-safe {
+  padding-bottom: calc(5.25rem + env(safe-area-inset-bottom, 0px));
+}
+
+.touch-target {
+  min-height: 44px;
+  min-width: 44px;
 }
 
 /* Subtle cosmic starfield background matching QuizFlash Galaxy Pop */
@@ -77,15 +105,30 @@
 
 .backface-hidden {
   backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
 }
 
 .rotate-y-180 {
   transform: rotateY(180deg);
 }
 
+@keyframes gentle-float {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-4px);
+  }
+}
+
+.animate-gentle-float {
+  animation: gentle-float 4s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .pop-card,
   .pop-btn,
+  .animate-gentle-float,
   * {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
@@ -94,7 +137,8 @@
 
 .reduce-effects *,
 .reduce-effects .pop-card,
-.reduce-effects .pop-btn {
+.reduce-effects .pop-btn,
+.lightweight-galaxy * {
   transition-duration: 0.01ms !important;
   animation-duration: 0.01ms !important;
 }
